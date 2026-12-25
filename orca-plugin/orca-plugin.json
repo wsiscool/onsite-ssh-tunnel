@@ -5,8 +5,11 @@
   "version": "0.1.0",
   "description": "Field laptop client for onsite bidirectional SSH/SFTP/MySQL tunneling through Server A.",
   "author": {
-    "name": "wsiscool"
+    "name": "wsiscool",
+    "url": "https://github.com/wsiscool"
   },
+  "repository": "https://github.com/wsiscool/onsite-ssh-tunnel",
+  "homepage": "https://github.com/wsiscool/onsite-ssh-tunnel#readme",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.248"
