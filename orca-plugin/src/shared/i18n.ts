@@ -15,6 +15,7 @@ export function resolveLocale(setting: LanguageSetting, hostLocale?: string): Re
 
 export interface Messages {
   appTitle: string
+  appSubtitle: string
   statusOnline: string
   statusReconnecting: string
   statusOffline: string
@@ -38,18 +39,27 @@ export interface Messages {
   workerUnavailableError: (detail: string) => string
   connectRequestFailedError: (detail: string) => string
   disconnectRequestFailedError: (detail: string) => string
+  connectionSectionTitle: string
   operatorLabel: string
+  operatorHint: string
   operatorPlaceholder: string
   relayAddrLabel: string
   relayAddrPlaceholder: string
   pairingCodeLabel: string
   pairingCodeSavedHint: string
   pairingCodePlaceholder: string
+  showCode: string
+  hideCode: string
   connectBtn: string
   disconnectBtn: string
+  connectingBtn: string
   activeTargetTitle: string
+  activeTargetHint: string
   notConnected: string
   mappedEndpointsTitle: string
+  targetPortLabel: (port: number) => string
+  copyBtn: string
+  copiedBtn: string
   activityLogTitle: string
   idleLog: string
   langToggleLabel: string
@@ -60,94 +70,114 @@ export interface Messages {
 
 const EN: Messages = {
   appTitle: 'Onsite SSH Tunnel',
-  statusOnline: 'ONLINE',
-  statusReconnecting: 'RECONNECTING',
-  statusOffline: 'OFFLINE',
+  appSubtitle: 'Encrypted Relay',
+  statusOnline: 'Online',
+  statusReconnecting: 'Reconnecting',
+  statusOffline: 'Offline',
   statusBarOnline: (ip) => (ip ? `Tunnel: ${ip}` : 'Tunnel: Online'),
   statusBarReconnecting: 'Tunnel: Reconnecting...',
   statusBarOffline: 'Tunnel: Offline',
   directSkillWarning:
-    'Warning: Your Ethernet cable is connected to relay Server A. Do NOT use direct-link troubleshooting skills, or you may query Server A instead of Server B.',
+    'Warning: Your Ethernet cable is connected to the relay server. Do NOT use direct-link troubleshooting skills, or you may query the relay server instead of the target.',
   fingerprintMismatchError:
-    'Server A restarted with a new certificate. Please enter the new pairing code.',
+    'Relay server restarted with a new certificate. Please enter the new pairing code.',
   alreadyBoundTitle: 'SSH Tunnel: Already Bound',
-  alreadyBoundBody: 'Server A is currently bound by another operator.',
+  alreadyBoundBody: 'The relay server is currently bound by another operator.',
   rePairingTitle: 'SSH Tunnel: Re-pairing Required',
   rePairingBody:
-    'Server A restarted with a new certificate. Enter the new pairing code in the SSH Tunnel panel.',
-  missingRelayAddrError: 'Server A direct-link address is required.',
+    'The relay server certificate changed. Enter the new pairing code in the SSH Tunnel panel.',
+  missingRelayAddrError: 'Relay server direct-link address is required.',
   missingPairingCodeError: 'Pairing code (WD-...) is required.',
   connectingLog: (addr, op) => `Connecting to ${addr} (operator=${op || 'unknown'})...`,
-  connectedLog: (ip) => `Connected to Server A; active target B = ${ip}`,
+  connectedLog: (ip) => `Connected to relay server; active target = ${ip}`,
   disconnectedLog: 'Disconnected.',
-  targetSwitchedLog: (ip) => `Target switched on Server A -> ${ip}`,
+  targetSwitchedLog: (ip) => `Relay server switched target -> ${ip}`,
   connectFailedError: (detail) => (detail ? `Connection failed: ${detail}` : 'Connection failed.'),
   connectFailedLog: (detail) => `Connect failed: ${detail}`,
   workerUnavailableError: (detail) => `Worker unavailable: ${detail}`,
   connectRequestFailedError: (detail) => `Connect request failed: ${detail}`,
   disconnectRequestFailedError: (detail) => `Disconnect request failed: ${detail}`,
-  operatorLabel: 'Operator Name (self-declared, saved in settings)',
+  connectionSectionTitle: 'Connection',
+  operatorLabel: 'Operator Name',
+  operatorHint: 'Display only',
   operatorPlaceholder: 'e.g. zhangsan (optional)',
-  relayAddrLabel: 'Server A Direct-Link Address',
+  relayAddrLabel: 'Relay Server Direct-Link Address',
   relayAddrPlaceholder: '192.168.5.107:7443',
-  pairingCodeLabel: 'Pairing Code (WD-...)',
-  pairingCodeSavedHint: ' — saved in Orca secrets (leave blank to reuse)',
+  pairingCodeLabel: 'Pairing Code',
+  pairingCodeSavedHint: 'Saved in Orca secrets',
   pairingCodePlaceholder: 'WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
-  connectBtn: 'Connect',
+  showCode: 'Show',
+  hideCode: 'Hide',
+  connectBtn: 'Connect Tunnel',
   disconnectBtn: 'Disconnect',
-  activeTargetTitle: 'Active Target (Read-Only — Switch on Server A)',
-  notConnected: '(not connected)',
-  mappedEndpointsTitle: 'Mapped Local Endpoints',
+  connectingBtn: 'Connecting...',
+  activeTargetTitle: 'Active Target Server',
+  activeTargetHint: 'Read-only · switch on relay console',
+  notConnected: 'Not connected',
+  mappedEndpointsTitle: 'Local Port Forwards',
+  targetPortLabel: (p) => (p === 22 ? 'SFTP / SSH' : p === 3306 ? 'MySQL' : `Port ${p}`),
+  copyBtn: 'Copy',
+  copiedBtn: 'Copied',
   activityLogTitle: 'Activity Log',
-  idleLog: 'Idle.',
+  idleLog: 'No recent events.',
   langToggleLabel: '中文',
-  statusNotifyOnline: (ip, ports) => `Online | Target B: ${ip} | Ports: ${ports}`,
+  statusNotifyOnline: (ip, ports) => `Online | Target: ${ip} | Ports: ${ports}`,
   statusNotifyError: (st, err) => `${st.toUpperCase()} | ${err}`,
   statusNotifyBasic: (st) => `Status: ${st.toUpperCase()}`
 }
 
 const ZH: Messages = {
   appTitle: 'Onsite SSH Tunnel',
-  statusOnline: '在线',
+  appSubtitle: '加密中转隧道',
+  statusOnline: '已连接',
   statusReconnecting: '重连中',
-  statusOffline: '离线',
-  statusBarOnline: (ip) => (ip ? `隧道: ${ip}` : '隧道: 在线'),
+  statusOffline: '未连接',
+  statusBarOnline: (ip) => (ip ? `隧道: ${ip}` : '隧道: 已连接'),
   statusBarReconnecting: '隧道: 重连中...',
-  statusBarOffline: '隧道: 离线',
+  statusBarOffline: '隧道: 未连接',
   directSkillWarning:
-    '当前网线连接的是中转服务器 A，请勿使用直连排查技能，否则可能查到 A 的数据',
-  fingerprintMismatchError: '中转服务器 A 已重启并生成新证书，请重新输入新的配对码。',
+    '当前网线连接的是中转服务器，请勿使用直连排查技能，否则可能查到中转服务器的数据',
+  fingerprintMismatchError: '中转服务器已重启并生成新证书，请重新输入新的配对码。',
   alreadyBoundTitle: 'SSH 隧道：已被占用',
-  alreadyBoundBody: '中转服务器 A 当前已被另一名实施人员占用。',
+  alreadyBoundBody: '中转服务器当前已被另一名实施人员占用。',
   rePairingTitle: 'SSH 隧道：需要重新配对',
-  rePairingBody: '中转服务器 A 证书已更新，请在 SSH Tunnel 面板重新输入新的配对码。',
-  missingRelayAddrError: '请填写中转服务器 A 的直连地址。',
+  rePairingBody: '中转服务器证书已更新，请在 SSH Tunnel 面板重新输入新的配对码。',
+  missingRelayAddrError: '请填写中转服务器直连地址。',
   missingPairingCodeError: '请填写配对码（WD-...）。',
   connectingLog: (addr, op) => `正在连接 ${addr}（操作人=${op || 'unknown'}）...`,
-  connectedLog: (ip) => `已连接到中转服务器 A；当前目标服务器 B = ${ip}`,
+  connectedLog: (ip) => `已连接到中转服务器；当前目标 = ${ip}`,
   disconnectedLog: '已断开连接。',
-  targetSwitchedLog: (ip) => `中转服务器 A 已切换目标服务器 B -> ${ip}`,
+  targetSwitchedLog: (ip) => `中转服务器已切换目标 -> ${ip}`,
   connectFailedError: (detail) => (detail ? `连接失败：${detail}` : '连接失败。'),
   connectFailedLog: (detail) => `连接失败：${detail}`,
   workerUnavailableError: (detail) => `后台工作进程不可用：${detail}`,
   connectRequestFailedError: (detail) => `连接请求失败：${detail}`,
   disconnectRequestFailedError: (detail) => `断开请求失败：${detail}`,
-  operatorLabel: '操作人姓名（自行填写，仅作显示，不作认证依据）',
+  connectionSectionTitle: '隧道连接',
+  operatorLabel: '操作人姓名',
+  operatorHint: '仅作显示，不作认证',
   operatorPlaceholder: '例如 zhangsan（选填）',
-  relayAddrLabel: '中转服务器 A 直连地址',
+  relayAddrLabel: '中转服务器直连地址',
   relayAddrPlaceholder: '192.168.5.107:7443',
-  pairingCodeLabel: '配对码（WD-...）',
-  pairingCodeSavedHint: ' — 已存于 Orca 密钥库（留空自动复用）',
+  pairingCodeLabel: '配对码',
+  pairingCodeSavedHint: '已存密钥库，留空自动复用',
   pairingCodePlaceholder: 'WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
-  connectBtn: '连接',
-  disconnectBtn: '断开',
-  activeTargetTitle: '当前目标服务器 B（只读 — 仅可在服务器 A 切换）',
-  notConnected: '（未连接）',
+  showCode: '显示',
+  hideCode: '隐藏',
+  connectBtn: '连接隧道',
+  disconnectBtn: '断开连接',
+  connectingBtn: '正在连接...',
+  activeTargetTitle: '当前目标服务器',
+  activeTargetHint: '只读 · 在中转服务器控制台切换',
+  notConnected: '未连接',
   mappedEndpointsTitle: '本地映射端口',
+  targetPortLabel: (p) => (p === 22 ? 'SFTP / SSH' : p === 3306 ? 'MySQL' : `端口 ${p}`),
+  copyBtn: '复制',
+  copiedBtn: '已复制',
   activityLogTitle: '活动日志',
-  idleLog: '空闲。',
+  idleLog: '暂无日志。',
   langToggleLabel: 'EN',
-  statusNotifyOnline: (ip, ports) => `在线 | 目标 B: ${ip} | 端口: ${ports}`,
+  statusNotifyOnline: (ip, ports) => `在线 | 目标: ${ip} | 端口: ${ports}`,
   statusNotifyError: (st, err) => `${st.toUpperCase()} | ${err}`,
   statusNotifyBasic: (st) => `状态: ${st.toUpperCase()}`
 }

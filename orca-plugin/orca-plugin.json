@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "onsite-ssh-tunnel",
   "name": "Onsite SSH Tunnel",
-  "version": "0.1.1",
-  "description": "Field laptop client for onsite bidirectional SSH/SFTP/MySQL tunneling through Server A.",
+  "version": "0.1.2",
+  "description": "Field laptop client for onsite bidirectional SSH/SFTP/MySQL tunneling through a relay server.",
   "author": {
     "name": "wsiscool",
     "url": "https://github.com/wsiscool"
@@ -61,8 +61,8 @@
       },
       {
         "key": "relayAddress",
-        "title": "Server A Direct-Link Address",
-        "description": "Direct-link host:port of Server A relay-server (e.g. 192.168.5.107:7443).",
+        "title": "Relay Server Direct-Link Address",
+        "description": "Direct-link host:port of the relay server (e.g. 192.168.5.107:7443).",
         "type": "string",
         "default": ""
       },

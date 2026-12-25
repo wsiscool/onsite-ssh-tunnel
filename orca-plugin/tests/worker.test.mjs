@@ -89,8 +89,9 @@ test('manifest excludes admin scan commands, binds status bar to tunnel.status, 
 
 test('i18n supports English and Simplified Chinese including direct-skill warning and no scan controls', async () => {
   const i18nSrc = await readFile(path.join(root, 'src/shared/i18n.ts'), 'utf8')
-  assert.ok(i18nSrc.includes('当前网线连接的是中转服务器 A，请勿使用直连排查技能，否则可能查到 A 的数据'))
+  assert.ok(i18nSrc.includes('当前网线连接的是中转服务器，请勿使用直连排查技能，否则可能查到中转服务器的数据'))
   assert.ok(i18nSrc.includes('Do NOT use direct-link troubleshooting skills'))
+  assert.ok(i18nSrc.includes('中转服务器直连地址'))
   const panelSrc = await readFile(path.join(root, 'src/panel/main.tsx'), 'utf8')
   assert.ok(!panelSrc.includes('relay-manager'))
   assert.ok(!panelSrc.includes('tunnel.setTarget'))
@@ -180,8 +181,8 @@ test('worker handles connect success, connect failure, fingerprint_mismatch, alr
   await zhHandlers.get('tunnel.disconnect')()
   const zhLogs = zhCtrl.getSnapshot().logs.join('\n')
   assert.ok(zhLogs.includes('正在连接'))
-  assert.ok(zhLogs.includes('已连接到中转服务器 A'))
-  assert.ok(zhLogs.includes('已切换目标服务器 B -> 10.10.2.95'))
+  assert.ok(zhLogs.includes('已连接到中转服务器'))
+  assert.ok(zhLogs.includes('已切换目标 -> 10.10.2.95'))
   assert.ok(zhLogs.includes('连接失败：bind: address already in use'))
   assert.ok(zhLogs.includes('已断开连接'))
   await zhCtrl.dispose()
