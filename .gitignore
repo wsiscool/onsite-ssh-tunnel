@@ -1,0 +1,23 @@
+# Onsite real credentials, demo files, and private internal skills
+/demo/
+/skills/
+
+# Build staging outputs
+/dist/
+
+# Runtime configuration and local state files
+/config.yaml
+/cmd/**/config.yaml
+current-target.json
+
+# Administrator Ed25519 private keys
+*.key
+*.pem
+admin-ed25519*
+
+# Orca plugin dev-only folders (dist/, panel/, bin/ are tracked for Orca catalog HEAD installs)
+/orca-plugin/node_modules/
+/orca-plugin/.orca/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,563 @@
+package tunnel
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ssh-tunneling/internal/config"
+	"ssh-tunneling/internal/protocol"
+	"ssh-tunneling/internal/routing"
+	"ssh-tunneling/internal/winconsole"
+)
+
+func startEchoServer(t *testing.T, prefix string) (net.Listener, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 1024)
+				n, err := conn.Read(buf)
+				if err != nil {
+					return
+				}
+				_, _ = conn.Write(append([]byte(prefix), buf[:n]...))
+			}(c)
+		}
+	}()
+	return ln, ln.Addr().(*net.TCPAddr).Port
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("freePort: %v", err)
+	}
+	p := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return p
+}
+
+func waitForStatus(t *testing.T, c *LaptopClient, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		st, _, _ := c.Status()
+		if st == want {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st, _, _ := c.Status()
+	t.Fatalf("timed out waiting for status %q, got %q", want, st)
+}
+
+func TestEndToEndBidirectionalForwardingAndExclusiveBinding(t *testing.T) {
+	laptopSSH, laptopSSHPort := startEchoServer(t, "LAPTOP-SSH:")
+	defer laptopSSH.Close()
+	serverBSFTP, serverBSFTPPort := startEchoServer(t, "SERVERB-SFTP:")
+	defer serverBSFTP.Close()
+
+	// Target controller set to 127.0.0.1 for loopback testing (bypassing validation via initial value).
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		AllowedTargetPorts: []int{serverBSFTPPort},
+		TargetController:   targetCtrl,
+		MaxStreams:         32,
+		ReservedSSHStreams: 4,
+		MaxBandwidthMBPerS: 20,
+		HeartbeatInterval:  200 * time.Millisecond,
+		HeartbeatTimeout:   400 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	localFwdPort := freePort(t)
+	statePath := filepath.Join(t.TempDir(), "current-target.json")
+	client1, err := NewLaptopClient(LaptopOptions{
+		RelayAddress:      relay.ControlAddr(),
+		PairingCode:       relay.PairingCode(),
+		Operator:          "alice",
+		LocalSSHPort:      laptopSSHPort,
+		Forwards:          []config.PortForward{{LocalPort: localFwdPort, TargetPort: serverBSFTPPort}},
+		StateWriter:       routing.NewStateWriter(statePath),
+		HeartbeatInterval: 200 * time.Millisecond,
+		HeartbeatTimeout:  400 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client1.Start(); err != nil {
+		t.Fatalf("client1.Start: %v", err)
+	}
+	defer client1.Stop()
+	waitForStatus(t, client1, routing.StatusOnline, 3*time.Second)
+
+	// 1. Verify reverse SSH entry (Server B -> Server A entry -> Laptop SSH) with 2 concurrent sessions.
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			c, err := net.DialTimeout("tcp4", relay.EntryAddr(), 2*time.Second)
+			if err != nil {
+				t.Errorf("dial entry #%d: %v", idx, err)
+				return
+			}
+			defer c.Close()
+			msg := fmt.Sprintf("hello-%d", idx)
+			_, _ = c.Write([]byte(msg))
+			resp, _ := io.ReadAll(c)
+			if string(resp) != "LAPTOP-SSH:"+msg {
+				t.Errorf("reverse #%d got %q", idx, string(resp))
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// 2. Verify forward port mapping (Laptop -> Server A -> Server B SFTP).
+	fc, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", localFwdPort), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial local forward: %v", err)
+	}
+	_, _ = fc.Write([]byte("ping"))
+	fresp, _ := io.ReadAll(fc)
+	_ = fc.Close()
+	if string(fresp) != "SERVERB-SFTP:ping" {
+		t.Fatalf("forward got %q, want SERVERB-SFTP:ping", string(fresp))
+	}
+
+	// 3. Verify second laptop is rejected with "already bound" without disturbing client1 or counting auth failure.
+	var c2Code string
+	var c2Mu sync.Mutex
+	client2, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  relay.PairingCode(),
+		Operator:     "bob",
+		LocalSSHPort: laptopSSHPort,
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: serverBSFTPPort}},
+		OnEvent: func(ev protocol.RPCEvent) {
+			if ev.Code != "" {
+				c2Mu.Lock()
+				c2Code = ev.Code
+				c2Mu.Unlock()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient #2: %v", err)
+	}
+	if err := client2.Start(); err != nil {
+		t.Fatalf("client2.Start: %v", err)
+	}
+	defer client2.Stop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c2Mu.Lock()
+		got := c2Code
+		c2Mu.Unlock()
+		if got == protocol.AuthErrAlreadyBound {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	c2Mu.Lock()
+	if c2Code != protocol.AuthErrAlreadyBound {
+		t.Fatalf("expected second laptop to receive %q, got %q", protocol.AuthErrAlreadyBound, c2Code)
+	}
+	c2Mu.Unlock()
+	if relay.authLimiter.IsBlocked("127.0.0.1") {
+		t.Fatal("already_bound must not trigger auth rate limiting")
+	}
+}
+
+func TestStreamQuotaReservesSSHSlotsAndAuthRateLimiter(t *testing.T) {
+	q := NewStreamQuota(6, 2) // 4 forward max, 2 reserved SSH
+	for i := 0; i < 4; i++ {
+		if err := q.AcquireForward(nil, nil); err != nil {
+			t.Fatalf("AcquireForward #%d failed: %v", i, err)
+		}
+	}
+	if err := q.AcquireForward(nil, nil); err == nil {
+		t.Fatal("expected 5th forward stream to be rejected because 2 SSH slots are reserved")
+	}
+	for i := 0; i < 2; i++ {
+		if err := q.AcquireReverse(nil, nil); err != nil {
+			t.Fatalf("expected reserved SSH slot #%d to succeed: %v", i, err)
+		}
+	}
+
+	lim := NewAuthRateLimiter(5, time.Minute, time.Minute)
+	for i := 0; i < 4; i++ {
+		if lim.RecordFailure("192.168.5.10") {
+			t.Fatalf("should not block on failure %d", i+1)
+		}
+	}
+	if !lim.RecordFailure("192.168.5.10") || !lim.IsBlocked("192.168.5.10") {
+		t.Fatal("expected source IP to be blocked on 5th failure within 1 minute")
+	}
+}
+
+func TestTimeoutReleaseInvalidatesOldCredentialAndAllowsRebind(t *testing.T) {
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		AllowedTargetPorts: []int{22},
+		TargetController:   targetCtrl,
+		HeartbeatInterval:  100 * time.Millisecond,
+		HeartbeatTimeout:   200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	client1, err := NewLaptopClient(LaptopOptions{
+		RelayAddress:      relay.ControlAddr(),
+		PairingCode:       relay.PairingCode(),
+		Forwards:          []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		HeartbeatInterval: 100 * time.Millisecond,
+		HeartbeatTimeout:  200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client1.Start(); err != nil {
+		t.Fatalf("client1.Start: %v", err)
+	}
+	waitForStatus(t, client1, routing.StatusOnline, 2*time.Second)
+
+	// Simulate abnormal drop by closing underlying session on relay; relay releases & invalidates old cred.
+	relay.mu.Lock()
+	oldCred := relay.activeResumeCred
+	sess := relay.activeSession
+	relay.mu.Unlock()
+	_ = sess.Close()
+
+	// Wait for client1 to reconnect automatically using valid token (even though its old cred is expired).
+	time.Sleep(400 * time.Millisecond)
+	waitForStatus(t, client1, routing.StatusOnline, 3*time.Second)
+
+	relay.mu.Lock()
+	newCred := relay.activeResumeCred
+	relay.mu.Unlock()
+	if newCred == "" || newCred == oldCred {
+		t.Fatalf("expected fresh resume credential after timeout release, old=%q new=%q", oldCred, newCred)
+	}
+	client1.Stop()
+}
+
+func TestForwardStreamRechecksTargetIPAfterAcquireDuringSwitch(t *testing.T) {
+	serverB1, portB1 := startEchoServer(t, "OLD-B:")
+	defer serverB1.Close()
+
+	ifaces := []winconsole.NetInterface{
+		{Index: 1, Name: "Direct", IP: "192.168.5.107"},
+		{Index: 2, Name: "LAN", IP: "10.10.2.15"},
+	}
+	allLocal := []string{"127.0.0.1", "192.168.5.107", "10.10.2.15"}
+	route := func(string) (string, error) { return "10.10.2.15", nil }
+	targetCtrl := routing.NewTargetController("10.10.2.88", allLocal, ifaces, ifaces[0], route)
+
+	dialStarted := make(chan struct{})
+	releaseDial := make(chan struct{})
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		AllowedTargetPorts: []int{portB1},
+		TargetController:   targetCtrl,
+		DialTarget: func(network, address string, timeout time.Duration) (net.Conn, error) {
+			close(dialStarted)
+			<-releaseDial
+			return net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", portB1), timeout)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	fwdPort := freePort(t)
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  relay.PairingCode(),
+		Forwards:     []config.PortForward{{LocalPort: fwdPort, TargetPort: portB1}},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+	waitForStatus(t, client, routing.StatusOnline, 2*time.Second)
+
+	conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", fwdPort), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial fwd: %v", err)
+	}
+	defer conn.Close()
+
+	<-dialStarted
+	if err := relay.SwitchTarget("10.10.2.95"); err != nil {
+		t.Fatalf("SwitchTarget: %v", err)
+	}
+	close(releaseDial)
+
+	_, _ = conn.Write([]byte("stale-request"))
+	_ = conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+	resp, _ := io.ReadAll(conn)
+	if len(resp) > 0 {
+		t.Fatalf("expected stale forward stream to be rejected after target switch, got %q", string(resp))
+	}
+}
+
+func TestEntryConnRechecksTargetIPAfterAcquireDuringSwitch(t *testing.T) {
+	laptopSSH, laptopSSHPort := startEchoServer(t, "LAPTOP-SSH:")
+	defer laptopSSH.Close()
+
+	ifaces := []winconsole.NetInterface{
+		{Index: 1, Name: "Direct", IP: "192.168.5.107"},
+		{Index: 2, Name: "LAN", IP: "10.10.2.15"},
+	}
+	allLocal := []string{"192.168.5.107", "10.10.2.15"}
+	route := func(string) (string, error) { return "10.10.2.15", nil }
+	// Start with 127.0.0.1 so loopback entry passes initial check, then switch to 10.10.2.95 before AcquireReverse.
+	targetCtrl := routing.NewTargetController("127.0.0.1", allLocal, ifaces, ifaces[0], route)
+
+	entryPaused := make(chan struct{})
+	releaseEntry := make(chan struct{})
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		AllowedTargetPorts: []int{22},
+		TargetController:   targetCtrl,
+		BeforeReverseAcquire: func() {
+			close(entryPaused)
+			<-releaseEntry
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  relay.PairingCode(),
+		LocalSSHPort: laptopSSHPort,
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+	waitForStatus(t, client, routing.StatusOnline, 2*time.Second)
+
+	entryConn, err := net.DialTimeout("tcp4", relay.EntryAddr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial entry: %v", err)
+	}
+	defer entryConn.Close()
+
+	<-entryPaused
+	if err := relay.SwitchTarget("10.10.2.95"); err != nil {
+		t.Fatalf("SwitchTarget: %v", err)
+	}
+	close(releaseEntry)
+
+	_, _ = entryConn.Write([]byte("stale-ssh"))
+	_ = entryConn.SetReadDeadline(time.Now().Add(1 * time.Second))
+	resp, _ := io.ReadAll(entryConn)
+	if len(resp) > 0 {
+		t.Fatalf("expected stale reverse entry stream to be rejected after target switch, got %q", string(resp))
+	}
+}
+
+func TestLaptopStartPartialListenFailureCleansUpAndExits(t *testing.T) {
+	occupiedLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen occupied: %v", err)
+	}
+	defer occupiedLn.Close()
+	occupiedPort := occupiedLn.Addr().(*net.TCPAddr).Port
+	firstPort := freePort(t)
+
+	cert, sum, _ := protocol.GenerateEphemeralCert()
+	_ = cert
+	tok, _ := protocol.GenerateRandomToken()
+	code, _ := protocol.FormatPairingCode(tok, sum)
+
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: "127.0.0.1:1",
+		PairingCode:  code,
+		Forwards: []config.PortForward{
+			{LocalPort: firstPort, TargetPort: 22},
+			{LocalPort: occupiedPort, TargetPort: 3306},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err == nil {
+		client.Stop()
+		t.Fatal("expected Start to fail when second forward port is occupied")
+	}
+	// First port must be released immediately and ctx must be cancelled.
+	if client.ctx.Err() == nil {
+		t.Fatal("expected client ctx to be cancelled on partial Start failure")
+	}
+	rebind, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", firstPort))
+	if err != nil {
+		t.Fatalf("expected firstPort %d to be released after Start failure: %v", firstPort, err)
+	}
+	_ = rebind.Close()
+}
+
+func TestLaptopStopDuringStalledAuthReturnsWithin2Seconds(t *testing.T) {
+	cert, sum, _ := protocol.GenerateEphemeralCert()
+	tok, _ := protocol.GenerateRandomToken()
+	code, _ := protocol.FormatPairingCode(tok, sum)
+
+	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer rawLn.Close()
+	// Accept TCP/TLS and stall forever (never respond to AuthRequest).
+	go func() {
+		for {
+			c, err := rawLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				time.Sleep(15 * time.Second)
+			}(c)
+		}
+	}()
+	_ = cert
+
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: rawLn.Addr().String(),
+		PairingCode:  code,
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	start := time.Now()
+	client.Stop()
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("Stop() took %s during stalled handshake/auth; must return within 2s", elapsed)
+	}
+}
+
+func TestOfflineAuthFailureUpdatesStateFileToOffline(t *testing.T) {
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		AllowedTargetPorts: []int{22},
+		TargetController:   targetCtrl,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	// Build a pairing code with a DIFFERENT cert fingerprint -> triggers fingerprint_mismatch -> offline.
+	_, otherSum, _ := protocol.GenerateEphemeralCert()
+	otherTok, _ := protocol.GenerateRandomToken()
+	wrongCode, _ := protocol.FormatPairingCode(otherTok, otherSum)
+
+	statePath := filepath.Join(t.TempDir(), "current-target.json")
+	sw := routing.NewStateWriter(statePath)
+	_ = sw.Update(routing.StatusReconnecting, "10.10.2.88", "127.0.0.1", nil)
+
+	done := make(chan struct{}, 1)
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  wrongCode,
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		StateWriter:  sw,
+		OnEvent: func(ev protocol.RPCEvent) {
+			if ev.Code == "fingerprint_mismatch" {
+				select {
+				case done <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		client.Stop()
+		t.Fatal("timed out waiting for fingerprint_mismatch")
+	}
+
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		client.Stop()
+		t.Fatalf("expected current-target.json to exist with offline status, err=%v", err)
+	}
+	if !strings.Contains(string(raw), `"status": "offline"`) {
+		client.Stop()
+		t.Fatalf("expected current-target.json status to be offline, got:\n%s", string(raw))
+	}
+	client.Stop()
+}
