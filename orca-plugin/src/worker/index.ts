@@ -105,9 +105,10 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
           body: m.alreadyBoundBody
         })
       } else if (ev.error) {
-        pushLog(ev.error)
+        snapshot.errorMessage = m.connectFailedError(ev.error)
+        pushLog(m.connectFailedLog(ev.error))
       } else if (ev.status === 'online') {
-        pushLog(`Connected to Server A; active target B = ${snapshot.targetIp}`)
+        pushLog(m.connectedLog(snapshot.targetIp))
       }
       broadcastSnapshot()
       return
@@ -115,7 +116,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
 
     if (ev.type === 'target_changed' && ev.target_ip) {
       snapshot.targetIp = ev.target_ip
-      pushLog(`Target switched on Server A -> ${ev.target_ip}`)
+      pushLog(m.targetSwitchedLog(ev.target_ip))
       broadcastSnapshot()
       return
     }
@@ -123,8 +124,9 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     if (ev.type === 'response' && ev.ok === false) {
       snapshot.status = 'offline'
       snapshot.errorCode = ev.code ?? 'connect_failed'
-      snapshot.errorMessage = ev.error || 'Tunnel command failed.'
-      pushLog(`Connect failed: ${snapshot.errorMessage}`)
+      const detail = ev.error || ''
+      snapshot.errorMessage = m.connectFailedError(detail)
+      pushLog(m.connectFailedLog(detail || 'unknown error'))
       broadcastSnapshot()
       return
     }
@@ -174,11 +176,12 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
 
     api.panels.handle('tunnel.connect', async (input: ConnectInput) => {
       await initPromise
+      const m = currentMessages()
       const relayAddress = (input.relayAddress ?? '').trim()
       const operator = (input.operator ?? '').trim()
       if (!relayAddress) {
         snapshot.status = 'offline'
-        snapshot.errorMessage = 'Server A direct-link address is required.'
+        snapshot.errorMessage = m.missingRelayAddrError
         broadcastSnapshot()
         return { ...snapshot }
       }
@@ -192,7 +195,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       }
       if (!pairingCode) {
         snapshot.status = 'offline'
-        snapshot.errorMessage = 'Pairing code (WD-...) is required.'
+        snapshot.errorMessage = m.missingPairingCodeError
         broadcastSnapshot()
         return { ...snapshot }
       }
@@ -206,7 +209,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       snapshot.errorCode = ''
       snapshot.errorMessage = ''
       snapshot.status = 'reconnecting'
-      pushLog(`Connecting to ${relayAddress} (operator=${operator || 'unknown'})...`)
+      pushLog(m.connectingLog(relayAddress, operator))
       broadcastSnapshot()
 
       engine.connect({
@@ -218,12 +221,13 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     }),
 
     api.panels.handle('tunnel.disconnect', async () => {
+      const m = currentMessages()
       await engine.stop()
       snapshot.status = 'offline'
       snapshot.targetIp = ''
       snapshot.errorCode = ''
       snapshot.errorMessage = ''
-      pushLog('Disconnected.')
+      pushLog(m.disconnectedLog)
       broadcastSnapshot()
       return { ...snapshot }
     }),

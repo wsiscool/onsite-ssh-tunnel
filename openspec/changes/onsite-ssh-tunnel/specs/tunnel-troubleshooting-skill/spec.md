@@ -7,11 +7,11 @@ Defines a dedicated administrator-only tunnel troubleshooting skill (`wd-onsite-
 ## ADDED Requirements
 
 ### Requirement: Admin-only tunnel skill leaving wd-onsite-readonly untouched
-The system SHALL provide an administrator-only skill `wd-onsite-tunnel` at `skills/wd-onsite-tunnel/` (description stating "隧道排查"), leaving `wd-onsite-readonly` untouched and excluding it from `dist/share/` and the Orca plugin. Repository files SHALL contain zero credentials; at runtime it SHALL read account credentials from the local `wd-onsite-readonly` guide while ignoring direct-link host/ports, stopping if that guide is missing.
+The system SHALL provide an administrator-only skill `wd-onsite-tunnel` at local `skills/wd-onsite-tunnel/` (description stating "隧道排查"), leaving `wd-onsite-readonly` untouched and excluding it from public Git commits (`/skills/`), `dist/share/`, and the Orca plugin. Skill files SHALL contain zero credentials; at runtime it SHALL read account credentials from the local `wd-onsite-readonly` guide while ignoring direct-link host/ports, stopping if that guide is missing.
 
-#### Scenario: Skill files in repository contain no secrets and stay excluded from dist/share
-- **WHEN** `skills/wd-onsite-tunnel/` is inspected and `scripts/build.ps1` packages `dist/share/`
-- **THEN** the skill files contain no passwords, tokens, or private keys, and `wd-onsite-tunnel` is excluded from `dist/share/` and the Orca plugin package
+#### Scenario: Skill files contain no secrets and stay excluded from Git and dist/share
+- **WHEN** `skills/wd-onsite-tunnel/` is inspected, checked with `git check-ignore`, and `scripts/build.ps1` packages `dist/share/`
+- **THEN** the skill files contain no passwords, tokens, or private keys, `/skills/` is ignored by Git, and `wd-onsite-tunnel` is excluded from `dist/share/` and the Orca plugin package
 
 #### Scenario: Missing local wd-onsite-readonly guide halts execution
 - **WHEN** `wd-onsite-tunnel` runs on a machine that does not have the local `wd-onsite-readonly` connection guide

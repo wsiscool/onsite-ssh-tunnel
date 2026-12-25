@@ -6,7 +6,7 @@ See `proposal.md` for motivation and field workflow. This project targets Window
 1. `relay-server.exe` (Go, Server A): double-click intranet relay and sole authority over `target_ip`.
 2. `onsite-ssh-tunnel` (Orca IDE plugin, Laptop, shareable with colleagues): TypeScript/Preact UI + `trusted-worker` supervising embedded Go `tunnel-laptop.exe` via `--stdio-rpc`.
 3. `relay-manager.exe` (Go, private to the administrator): standalone Ed25519-authenticated read-only inventory scanner excluded from `dist/share/`.
-4. `skills/wd-onsite-tunnel/`: credential-free administrator-only tunnel troubleshooting skill (excluded from `dist/share/` and Orca plugin), leaving `wd-onsite-readonly` untouched.
+4. `skills/wd-onsite-tunnel/`: credential-free administrator-only tunnel troubleshooting skill kept locally for internal distribution (excluded from Git via `/skills/`, `dist/share/`, and Orca plugin), leaving `wd-onsite-readonly` untouched.
 
 Target servers (Server B) remain strictly zero-deployment, reusing native Windows OpenSSH (`22`) and MySQL 8 (`3306`).
 
@@ -86,7 +86,7 @@ D:\coding\ssh-tunneling\
 │   │   └── panel/                      # Connect/disconnect, read-only target display, port status
 │   └── bin/                            # Build copies tunnel-laptop.exe here (never relay-manager.exe)
 ├── skills/
-│   └── wd-onsite-tunnel/               # Credential-free tunnel-only troubleshooting & confirmed upload skill
+│   └── wd-onsite-tunnel/               # Local-only (gitignored) administrator tunnel skill
 └── scripts/
     └── build.ps1                       # Produces dist/share/ and dist/admin/ separately
 ```

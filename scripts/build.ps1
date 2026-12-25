@@ -53,6 +53,11 @@ try {
     Write-Host "[4/4] Typechecking, testing, building, and staging shareable Orca plugin..."
     Push-Location (Join-Path $repoRoot "orca-plugin")
     try {
+        if (-not (Test-Path "node_modules")) {
+            Write-Host "node_modules missing; running npm ci..."
+            & npm ci
+            if ($LASTEXITCODE -ne 0) { throw "orca-plugin npm ci failed" }
+        }
         & npm run typecheck
         if ($LASTEXITCODE -ne 0) { throw "orca-plugin typecheck failed" }
         & npm test

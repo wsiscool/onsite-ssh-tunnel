@@ -27,6 +27,17 @@ export interface Messages {
   alreadyBoundBody: string
   rePairingTitle: string
   rePairingBody: string
+  missingRelayAddrError: string
+  missingPairingCodeError: string
+  connectingLog: (addr: string, op: string) => string
+  connectedLog: (targetIp: string) => string
+  disconnectedLog: string
+  targetSwitchedLog: (targetIp: string) => string
+  connectFailedError: (detail: string) => string
+  connectFailedLog: (detail: string) => string
+  workerUnavailableError: (detail: string) => string
+  connectRequestFailedError: (detail: string) => string
+  disconnectRequestFailedError: (detail: string) => string
   operatorLabel: string
   operatorPlaceholder: string
   relayAddrLabel: string
@@ -64,6 +75,17 @@ const EN: Messages = {
   rePairingTitle: 'SSH Tunnel: Re-pairing Required',
   rePairingBody:
     'Server A restarted with a new certificate. Enter the new pairing code in the SSH Tunnel panel.',
+  missingRelayAddrError: 'Server A direct-link address is required.',
+  missingPairingCodeError: 'Pairing code (WD-...) is required.',
+  connectingLog: (addr, op) => `Connecting to ${addr} (operator=${op || 'unknown'})...`,
+  connectedLog: (ip) => `Connected to Server A; active target B = ${ip}`,
+  disconnectedLog: 'Disconnected.',
+  targetSwitchedLog: (ip) => `Target switched on Server A -> ${ip}`,
+  connectFailedError: (detail) => (detail ? `Connection failed: ${detail}` : 'Connection failed.'),
+  connectFailedLog: (detail) => `Connect failed: ${detail}`,
+  workerUnavailableError: (detail) => `Worker unavailable: ${detail}`,
+  connectRequestFailedError: (detail) => `Connect request failed: ${detail}`,
+  disconnectRequestFailedError: (detail) => `Disconnect request failed: ${detail}`,
   operatorLabel: 'Operator Name (self-declared, saved in settings)',
   operatorPlaceholder: 'e.g. zhangsan (optional)',
   relayAddrLabel: 'Server A Direct-Link Address',
@@ -99,6 +121,17 @@ const ZH: Messages = {
   alreadyBoundBody: '中转服务器 A 当前已被另一名实施人员占用。',
   rePairingTitle: 'SSH 隧道：需要重新配对',
   rePairingBody: '中转服务器 A 证书已更新，请在 SSH Tunnel 面板重新输入新的配对码。',
+  missingRelayAddrError: '请填写中转服务器 A 的直连地址。',
+  missingPairingCodeError: '请填写配对码（WD-...）。',
+  connectingLog: (addr, op) => `正在连接 ${addr}（操作人=${op || 'unknown'}）...`,
+  connectedLog: (ip) => `已连接到中转服务器 A；当前目标服务器 B = ${ip}`,
+  disconnectedLog: '已断开连接。',
+  targetSwitchedLog: (ip) => `中转服务器 A 已切换目标服务器 B -> ${ip}`,
+  connectFailedError: (detail) => (detail ? `连接失败：${detail}` : '连接失败。'),
+  connectFailedLog: (detail) => `连接失败：${detail}`,
+  workerUnavailableError: (detail) => `后台工作进程不可用：${detail}`,
+  connectRequestFailedError: (detail) => `连接请求失败：${detail}`,
+  disconnectRequestFailedError: (detail) => `断开请求失败：${detail}`,
   operatorLabel: '操作人姓名（自行填写，仅作显示，不作认证依据）',
   operatorPlaceholder: '例如 zhangsan（选填）',
   relayAddrLabel: '中转服务器 A 直连地址',

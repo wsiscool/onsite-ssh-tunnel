@@ -7,7 +7,6 @@ Two-node encrypted bidirectional TCP tunnel for enclosed cleanroom onsite troubl
 1. **`relay-server.exe`** (`dist/share/`, Go single-file): runs on signal-zone **Server A** (wired to laptop + plant intranet).
 2. **`onsite-ssh-tunnel`** (`dist/share/onsite-ssh-tunnel/`, shareable Orca IDE plugin bundling `bin/tunnel-laptop.exe`): runs on the field engineer's **Laptop**.
 3. **`relay-manager.exe`** (`dist/admin/`, private to the administrator): Ed25519-authenticated read-only inventory scanner.
-4. **`skills/wd-onsite-tunnel/`** (private to the administrator, excluded from `dist/share/`): tunnel-only troubleshooting & confirmed upload skill.
 
 Target servers (**Server B**) remain **zero-deployment** and reuse native Windows OpenSSH (`22`) and MySQL 8 (`3306`).
 
@@ -64,14 +63,9 @@ Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-
 3. Click **Connect**. Local loopback endpoints are mapped automatically:
    - `127.0.0.1:2222` → Server B `:22` (SFTP / SSH)
    - `127.0.0.1:13306` → Server B `:3306` (MySQL 8)
-4. While connected, **do not use the direct-link troubleshooting skill (`wd-onsite-readonly`)**, as the Ethernet cable is connected to Server A.
+4. While connected, **do not use direct-link troubleshooting skills**, as the Ethernet cable is connected to relay Server A and direct queries may hit Server A instead of Server B.
 
-### 4. Administrator Tunnel Skill (`wd-onsite-tunnel`)
-- Copy `skills\wd-onsite-tunnel\` to your local administrator skills directory (e.g. `%USERPROFILE%\.agents\skills\wd-onsite-tunnel\`).
-- **Requirement**: `wd-onsite-tunnel` reads account credentials at runtime from your machine's existing local `wd-onsite-readonly` connection guide while ignoring its direct-link IP/ports. If that local guide is missing, the skill stops and prompts you.
-- Whenever your Ethernet cable is connected to Server A, **always use `$wd-onsite-tunnel`** (never `$wd-onsite-readonly`).
-
-### 5. Private Administrator Inventory (`relay-manager.exe`)
+### 4. Private Administrator Inventory (`relay-manager.exe`)
 ```powershell
 # Same-subnet UDP broadcast
 .\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key

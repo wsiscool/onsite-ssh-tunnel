@@ -43,7 +43,7 @@ function App() {
       .catch((err: unknown) => {
         if (!mounted) return
         const msg = err instanceof Error ? err.message : String(err)
-        setSnap((prev) => ({ ...prev, status: 'offline', errorMessage: `Worker unavailable: ${msg}` }))
+        setSnap((prev) => ({ ...prev, status: 'offline', errorMessage: m.workerUnavailableError(msg) }))
       })
     const sub = orca.plugin.on('tunnel.snapshot', (payload) => {
       const next = payload as TunnelSnapshot
@@ -80,7 +80,7 @@ function App() {
       setPairingCode('')
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
-      setSnap((prev) => ({ ...prev, status: 'offline', errorMessage: `Connect request failed: ${msg}` }))
+      setSnap((prev) => ({ ...prev, status: 'offline', errorMessage: m.connectRequestFailedError(msg) }))
     } finally {
       setBusy(false)
     }
@@ -93,7 +93,7 @@ function App() {
       setSnap(next)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
-      setSnap((prev) => ({ ...prev, errorMessage: `Disconnect request failed: ${msg}` }))
+      setSnap((prev) => ({ ...prev, errorMessage: m.disconnectRequestFailedError(msg) }))
     } finally {
       setBusy(false)
     }

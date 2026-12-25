@@ -155,6 +155,36 @@ test('worker handles connect success, connect failure, fingerprint_mismatch, alr
   assert.ok(hostCalls.some((c) => c.method === 'notifications.show' && c.params.title.includes('Already Bound')))
 
   assert.ok(!JSON.stringify(snap).includes(secretCode), 'pairing code must never leak into logs or snapshot')
+
+  // 5. Chinese locale renders Chinese messages & logs (with underlying error appended)
+  await panelHandlers.get('tunnel.setLanguage')({ language: 'zh-CN' })
+  let zhSnap = await panelHandlers.get('tunnel.connect')({ relayAddress: '', pairingCode: '', operator: 'alice' })
+  assert.ok(zhSnap.errorMessage.includes('直连地址'))
+
+  const { api: apiZh, panelHandlers: zhHandlers } = createMockApi()
+  let zhEmit = null
+  const zhCtrl = createWorkerController(apiZh, {
+    engineFactory: (onEvent) => {
+      zhEmit = onEvent
+      return { connect() {}, async stop() {} }
+    }
+  })
+  await zhHandlers.get('tunnel.setLanguage')({ language: 'zh-CN' })
+  zhSnap = await zhHandlers.get('tunnel.connect')({ relayAddress: '192.168.5.107:7443', pairingCode: '', operator: 'alice' })
+  assert.ok(zhSnap.errorMessage.includes('配对码'))
+  await zhHandlers.get('tunnel.connect')({ relayAddress: '192.168.5.107:7443', pairingCode: secretCode, operator: 'alice' })
+  zhEmit({ type: 'state', status: 'online', target_ip: '10.10.2.88' })
+  zhEmit({ type: 'target_changed', target_ip: '10.10.2.95' })
+  zhEmit({ type: 'response', id: '1', ok: false, error: 'bind: address already in use' })
+  await zhHandlers.get('tunnel.disconnect')()
+  const zhLogs = zhCtrl.getSnapshot().logs.join('\n')
+  assert.ok(zhLogs.includes('正在连接'))
+  assert.ok(zhLogs.includes('已连接到中转服务器 A'))
+  assert.ok(zhLogs.includes('已切换目标服务器 B -> 10.10.2.95'))
+  assert.ok(zhLogs.includes('连接失败：bind: address already in use'))
+  assert.ok(zhLogs.includes('已断开连接'))
+  await zhCtrl.dispose()
+
   await ctrl.dispose()
 })
 

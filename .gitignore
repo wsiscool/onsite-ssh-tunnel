@@ -15,9 +15,11 @@ current-target.json
 *.pem
 admin-ed25519*
 
-# Orca plugin dev-only folders (dist/, panel/, bin/ are tracked for Orca catalog HEAD installs)
+# Orca plugin dev-only folders (dist/, panel/, bin/, .orca/types/ are tracked for clean clone & catalog HEAD installs)
 /orca-plugin/node_modules/
-/orca-plugin/.orca/
+/orca-plugin/.orca/*
+!/orca-plugin/.orca/.gitignore
+!/orca-plugin/.orca/types/
 *.log
 .DS_Store
 Thumbs.db
