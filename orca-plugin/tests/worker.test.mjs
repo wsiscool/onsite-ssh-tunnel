@@ -83,6 +83,7 @@ test('manifest excludes admin scan commands, binds status bar to tunnel.status, 
   const cmdIds = manifest.contributes.commands.map((c) => c.id)
   assert.ok(!cmdIds.includes('tunnel.openPanel'))
   assert.ok(cmdIds.includes('tunnel.status'))
+  assert.ok(manifest.contributes.settings.some((s) => s.key === 'enginePath'))
   assert.ok(!raw.includes('relay-manager'))
 })
 

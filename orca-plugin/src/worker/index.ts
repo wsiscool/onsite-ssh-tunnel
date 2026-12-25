@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
@@ -138,10 +140,27 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
   }
 
   const defaultWorkerDir = path.dirname(fileURLToPath(import.meta.url))
-  const exePath = opts.exePath ?? path.resolve(defaultWorkerDir, '..', 'bin', 'tunnel-laptop.exe')
-  const engine: TunnelEngine = opts.engineFactory
-    ? opts.engineFactory(handleEngineEvent)
-    : new TunnelEngineManager(exePath, handleEngineEvent, opts.shutdownTimeoutMs ?? 3000)
+  const defaultUserBin = path.join(os.homedir(), '.ssh-tunnel', 'bin', 'tunnel-laptop.exe')
+  const bundledBin = path.resolve(defaultWorkerDir, '..', 'bin', 'tunnel-laptop.exe')
+
+  function resolveEnginePath(configuredPath: string): string {
+    if (opts.exePath) return opts.exePath
+    if (configuredPath.trim()) return configuredPath.trim()
+    if (fs.existsSync(defaultUserBin)) return defaultUserBin
+    if (fs.existsSync(bundledBin)) return bundledBin
+    return defaultUserBin
+  }
+
+  let configuredEnginePath = ''
+  let engine: TunnelEngine | null = null
+
+  function getOrCreateEngine(): TunnelEngine {
+    if (engine) return engine
+    engine = opts.engineFactory
+      ? opts.engineFactory(handleEngineEvent)
+      : new TunnelEngineManager(resolveEnginePath(configuredEnginePath), handleEngineEvent, opts.shutdownTimeoutMs ?? 3000)
+    return engine
+  }
 
   async function loadInitialSettings() {
     const [settings, savedSecret] = await Promise.all([
@@ -150,8 +169,10 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     ])
     const op = typeof settings.operator === 'string' ? settings.operator : ''
     const addr = typeof settings.relayAddress === 'string' ? settings.relayAddress : ''
+    const ep = typeof settings.enginePath === 'string' ? settings.enginePath : ''
     snapshot.operator = op.trim()
     snapshot.relayAddress = addr.trim()
+    configuredEnginePath = ep.trim()
     snapshot.language = normalizeLanguageSetting(settings.language)
     snapshot.hasSavedPairingCode = Boolean(savedSecret && savedSecret.trim())
     void syncStatusBar()
@@ -212,7 +233,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       pushLog(m.connectingLog(relayAddress, operator))
       broadcastSnapshot()
 
-      engine.connect({
+      getOrCreateEngine().connect({
         relayAddress: relayAddress.includes(':') ? relayAddress : `${relayAddress}:7443`,
         pairingCode,
         operator
@@ -222,7 +243,10 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
 
     api.panels.handle('tunnel.disconnect', async () => {
       const m = currentMessages()
-      await engine.stop()
+      if (engine) {
+        await engine.stop()
+        engine = null
+      }
       snapshot.status = 'offline'
       snapshot.targetIp = ''
       snapshot.errorCode = ''
@@ -255,7 +279,10 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     handleEngineEvent,
     async dispose() {
       for (const d of disposables) d.dispose()
-      await engine.stop()
+      if (engine) {
+        await engine.stop()
+        engine = null
+      }
     }
   }
 }

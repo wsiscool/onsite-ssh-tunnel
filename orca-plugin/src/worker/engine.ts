@@ -41,7 +41,7 @@ export class TunnelEngineManager implements TunnelEngine {
     const detail = err instanceof Error ? err.message : String(err)
     let msg = `Failed to start tunnel engine (${this.exePath}): ${detail}`
     if (code === 'ENOENT') {
-      msg = `Tunnel engine binary not found at ${this.exePath}`
+      msg = `Tunnel engine binary not found at ${this.exePath}. Download tunnel-laptop.exe from https://github.com/wsiscool/onsite-ssh-tunnel/releases and place it there (or configure enginePath in plugin settings).`
     } else if (code === 'EACCES' || code === 'EPERM') {
       msg = `Tunnel engine execution blocked (${code}) at ${this.exePath}`
     }

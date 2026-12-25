@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "onsite-ssh-tunnel",
   "name": "Onsite SSH Tunnel",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Field laptop client for onsite bidirectional SSH/SFTP/MySQL tunneling through Server A.",
   "author": {
     "name": "wsiscool",
@@ -63,6 +63,13 @@
         "key": "relayAddress",
         "title": "Server A Direct-Link Address",
         "description": "Direct-link host:port of Server A relay-server (e.g. 192.168.5.107:7443).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "enginePath",
+        "title": "Tunnel Engine Path (tunnel-laptop.exe)",
+        "description": "Optional custom path to tunnel-laptop.exe. Leave blank to use %USERPROFILE%\\.ssh-tunnel\\bin\\tunnel-laptop.exe (download from GitHub Releases).",
         "type": "string",
         "default": ""
       }

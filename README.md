@@ -5,7 +5,7 @@ English | [简体中文](./README.zh-CN.md)
 Two-node encrypted bidirectional TCP tunnel for enclosed cleanroom onsite troubleshooting, built as three deliverables:
 
 1. **`relay-server.exe`** (`dist/share/`, Go single-file): runs on signal-zone **Server A** (wired to laptop + plant intranet).
-2. **`onsite-ssh-tunnel`** (`dist/share/onsite-ssh-tunnel/`, shareable Orca IDE plugin bundling `bin/tunnel-laptop.exe`): runs on the field engineer's **Laptop**.
+2. **`onsite-ssh-tunnel`** (`dist/share/onsite-ssh-tunnel/`, pure-JS Orca IDE plugin for Orca Community Marketplace) + **`tunnel-laptop.exe`** (`dist/share/tunnel-laptop.exe` / GitHub Releases): runs on the field engineer's **Laptop**.
 3. **`relay-manager.exe`** (`dist/admin/`, private to the administrator): Ed25519-authenticated read-only inventory scanner.
 
 Target servers (**Server B**) remain **zero-deployment** and reuse native Windows OpenSSH (`22`) and MySQL 8 (`3306`).
@@ -58,8 +58,9 @@ Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-
 ```
 
 ### 3. Laptop (`onsite-ssh-tunnel` Orca Plugin)
-1. Load/install `dist\share\onsite-ssh-tunnel\` in Orca IDE.
-2. Open the **SSH Tunnel** panel, enter your `Operator Name` (saved in plugin settings, self-declared display only), Server A direct-link address (`<IP>:7443`), and the ephemeral pairing code (`WD-...`, stored in Orca `secrets:own`).
+1. Install **Onsite SSH Tunnel** from Orca Community Plugins (or load `dist\share\onsite-ssh-tunnel\` locally).
+2. Download `tunnel-laptop.exe` from [GitHub Releases](https://github.com/wsiscool/onsite-ssh-tunnel/releases) and place it at `%USERPROFILE%\.ssh-tunnel\bin\tunnel-laptop.exe` (or set a custom `enginePath` in plugin settings).
+3. Open the **SSH Tunnel** panel, enter your `Operator Name` (saved in plugin settings, self-declared display only), Server A direct-link address (`<IP>:7443`), and the ephemeral pairing code (`WD-...`, stored in Orca `secrets:own`).
 3. Click **Connect**. Local loopback endpoints are mapped automatically:
    - `127.0.0.1:2222` → Server B `:22` (SFTP / SSH)
    - `127.0.0.1:13306` → Server B `:3306` (MySQL 8)

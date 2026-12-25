@@ -20,7 +20,7 @@ try {
     if (Test-Path (Join-Path $repoRoot "dist")) {
         Remove-Item -Recurse -Force (Join-Path $repoRoot "dist")
     }
-    New-Item -ItemType Directory -Force -Path $distShare, $distAdmin, "$pluginStage\dist", "$pluginStage\panel", "$pluginStage\bin" | Out-Null
+    New-Item -ItemType Directory -Force -Path $distShare, $distAdmin, "$pluginStage\dist", "$pluginStage\panel" | Out-Null
 
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
@@ -37,13 +37,10 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "Failed to build relay-server.exe" }
 
-    Write-Host "[2/4] Building tunnel-laptop.exe (bundled inside Orca plugin)..."
-    $laptopOut = Join-Path $pluginStage "bin\tunnel-laptop.exe"
+    Write-Host "[2/4] Building tunnel-laptop.exe (for GitHub Release / %USERPROFILE%\.ssh-tunnel\bin\)..."
+    $laptopOut = Join-Path $distShare "tunnel-laptop.exe"
     & go build -trimpath -o $laptopOut ./cmd/tunnel-laptop
     if ($LASTEXITCODE -ne 0) { throw "Failed to build tunnel-laptop.exe" }
-    $pluginBinDir = Join-Path $repoRoot "orca-plugin\bin"
-    New-Item -ItemType Directory -Force -Path $pluginBinDir | Out-Null
-    Copy-Item $laptopOut (Join-Path $pluginBinDir "tunnel-laptop.exe") -Force
 
     Write-Host "[3/4] Building private relay-manager.exe (dist/admin only)..."
     $managerOut = Join-Path $distAdmin "relay-manager.exe"
@@ -92,9 +89,15 @@ try {
         throw "SECURITY CHECK FAILED: forbidden admin files found in dist/share: $names"
     }
 
+    # Safety assertion: plugin folder must contain ZERO binary .exe files (Orca community catalog rule).
+    $pluginBins = Get-ChildItem -Path $pluginStage -Recurse -File | Where-Object { $_.Extension -eq '.exe' }
+    if ($pluginBins) {
+        throw "CATALOG CHECK FAILED: binary files found inside plugin folder: $($pluginBins.FullName -join ', ')"
+    }
+
     Write-Host ""
     Write-Host "Build complete:"
-    Write-Host "  Shareable bundle : $distShare (relay-server.exe + onsite-ssh-tunnel plugin)"
+    Write-Host "  Shareable bundle : $distShare (relay-server.exe + tunnel-laptop.exe + onsite-ssh-tunnel pure-JS plugin)"
     Write-Host "  Private admin    : $distAdmin (relay-manager.exe)"
 } finally {
     Pop-Location

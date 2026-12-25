@@ -5,7 +5,7 @@
 面向封闭无尘车间现场实施的双节点加密 TCP 隧道工具，包含以下组件：
 
 1. **`relay-server.exe`**（`dist/share/`，Go 单文件控制台程序）：运行在有信号区的**中转服务器 A**（同时接笔记本直连网线与产线内网）。
-2. **`onsite-ssh-tunnel`**（`dist/share/onsite-ssh-tunnel/`，可分享给同事的 Orca IDE 插件，内嵌 `bin/tunnel-laptop.exe`，支持中英文界面）：运行在现场工程师的**笔记本**上。
+2. **`onsite-ssh-tunnel`**（`dist/share/onsite-ssh-tunnel/`，纯 JS Orca IDE 插件，支持社区市场上架）+ **`tunnel-laptop.exe`**（`dist/share/tunnel-laptop.exe` / GitHub Releases）：运行在现场工程师的**笔记本**上。
 3. **`relay-manager.exe`**（`dist/admin/`，管理员私享）：基于 Ed25519 签名的只读盘点扫描工具，用于快速查看全车间在线的 `relay-server.exe`。
 
 无信号区的目标产线服务器（**服务器 B**）**零部署、零安装**，直接复用系统原生 Windows OpenSSH（`22`）与 MySQL 8（`3306`）。
@@ -58,8 +58,9 @@ Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-
 ```
 
 ### 3. 笔记本（`onsite-ssh-tunnel` Orca 插件）
-1. 在 Orca IDE 中安装/加载 `dist\share\onsite-ssh-tunnel\`（或从 Orca 插件市场安装）。
-2. 打开 **SSH Tunnel** 面板（右上角支持一键切换 **中文 / EN**），填写操作人姓名（存入插件设置，仅作显示）、服务器 A 直连地址（`<IP>:7443`）与配对码（存入 Orca `secrets:own`）。
+1. 在 Orca IDE 社区插件市场安装 **Onsite SSH Tunnel**（或本地加载 `dist\share\onsite-ssh-tunnel\`）。
+2. 从 [GitHub Releases](https://github.com/wsiscool/onsite-ssh-tunnel/releases) 下载 `tunnel-laptop.exe`，放到 `%USERPROFILE%\.ssh-tunnel\bin\tunnel-laptop.exe`（或在插件设置中配置 `enginePath` 自定义路径）。
+3. 打开 **SSH Tunnel** 面板（右上角支持一键切换 **中文 / EN**），填写操作人姓名（存入插件设置，仅作显示）、服务器 A 直连地址（`<IP>:7443`）与配对码（存入 Orca `secrets:own`）。
 3. 点击 **连接** 后，本地自动映射端口：
    - `127.0.0.1:2222` → 服务器 B `:22`（SFTP / SSH）
    - `127.0.0.1:13306` → 服务器 B `:3306`（MySQL 8）
