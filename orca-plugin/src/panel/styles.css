@@ -687,6 +687,12 @@ input {
   border-radius: var(--tn-radius-sm);
   background: var(--tn-bg-input);
   border: 1px solid var(--tn-border);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.rdp-toggle-box.rdp-toggle-on {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: var(--tn-success-bg);
 }
 
 .rdp-toggle-row {
@@ -716,35 +722,36 @@ input {
 
 .switch-btn {
   position: relative;
-  width: 34px;
-  height: 19px;
+  width: 38px;
+  height: 21px;
   border-radius: 999px;
   border: 1px solid var(--tn-border-strong);
-  background: var(--tn-bg-hover);
+  background: rgba(148, 163, 184, 0.28);
   cursor: pointer;
   flex-shrink: 0;
   padding: 0;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.18s ease, border-color 0.18s ease;
 }
 
 .switch-btn.switch-on {
-  background: var(--tn-accent);
-  border-color: var(--tn-accent);
+  background: #22c55e;
+  border-color: #16a34a;
 }
 
 .switch-knob {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
   background: #ffffff;
-  transition: transform 0.15s;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s ease;
 }
 
 .switch-btn.switch-on .switch-knob {
-  transform: translateX(15px);
+  transform: translateX(17px);
 }
 
 .rdp-warn {

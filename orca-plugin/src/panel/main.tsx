@@ -146,8 +146,9 @@ function App() {
         enabled: !snap.allowReverseRdp
       })
       setSnap(next)
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setSnap((prev) => ({ ...prev, errorMessage: msg }))
     }
   }
 
@@ -270,7 +271,7 @@ function App() {
               ))}
             </div>
 
-            <div class="rdp-toggle-box">
+            <div class={`rdp-toggle-box ${snap.allowReverseRdp ? 'rdp-toggle-on' : ''}`}>
               <div class="rdp-toggle-row">
                 <div class="rdp-toggle-text">
                   <span class="rdp-toggle-label">{m.reverseRdpLabel}</span>
