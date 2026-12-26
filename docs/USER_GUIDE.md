@@ -14,6 +14,14 @@ This guide walks end users step by step through installing **Onsite SSH Tunnel**
 | **Relay Server** | `relay-server.exe` | Bridge host connected to both your Laptop (direct link) and the Target Host's intranet. |
 | **Target Host** | **Zero installation** | Internal Windows host accessed using native `ssh`, `mstsc`, OpenSSH, and database services. |
 
+### Prerequisites
+
+| Machine | OS & Network | Required Services / Components |
+| --- | --- | --- |
+| **Laptop** | Windows 10 / 11 (x64)<br>Reverse `mstsc` requires **Pro / Enterprise** | - **Orca IDE** + Onsite SSH Tunnel plugin + `tunnel-laptop.exe`<br>- **OpenSSH Client** (built into Win10/11, for forward `ssh` / `sftp`)<br>- **OpenSSH Server** (port `22`, required only for **reverse SSH**)<br>- **Remote Desktop** (port `3389`, required only for **reverse `mstsc`**) |
+| **Relay Server** | Windows 10 / 11 or Windows Server (x64)<br>**Dual NICs** (direct link to Laptop + intranet reachable to Target Host) | - Only `relay-server.exe` (**OpenSSH is NOT required** on the Relay Server)<br>- **Administrator PowerShell** once to add scoped Windows Firewall rules |
+| **Target Host** | Windows 10 / 11 or Windows Server<br>**Zero deployment** (no tunnel software installed) | - **OpenSSH Server** (port `22`, required only for **forward SSH / SFTP** from Laptop)<br>- **MySQL** (port `3306`, required only for **forward DB access** from Laptop)<br>- **OpenSSH Client** (built into Win10 1809+ / Win11, for **reverse `ssh -p 2200`**)<br>- Built-in **`mstsc`** (for **reverse Remote Desktop**) |
+
 ---
 
 ## 2. First-Time Setup (One-Time Only)

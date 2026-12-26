@@ -14,6 +14,14 @@
 | **中转服务器（Relay Server）** | `relay-server.exe` | 同时连接笔记本直连网线和目标主机所在内网的跳板机。 |
 | **目标主机（Target Host）** | **无需安装任何软件** | 内网中被访问的 Windows 主机，直接使用系统自带 `ssh`、`mstsc`、OpenSSH 和数据库。 |
 
+### 前置环境要求
+
+| 机器 | 系统与网络要求 | 需要的系统服务 / 组件 |
+| --- | --- | --- |
+| **笔记本** | Windows 10 / 11（64 位）<br>反向 `mstsc` 需 **专业版 / 企业版** | - **Orca IDE** + Onsite SSH Tunnel 插件 + `tunnel-laptop.exe`<br>- **OpenSSH Client**（Win10/11 默认自带，用于正向 `ssh` / `sftp`）<br>- **OpenSSH Server**（`22` 端口，仅在使用**反向 SSH** 时需要）<br>- **远程桌面服务**（`3389` 端口，仅在使用**反向 `mstsc`** 时需要） |
+| **中转服务器** | Windows 10 / 11 或 Windows Server（64 位）<br>**双网卡**（分别连笔记本和目标内网，且与目标机双向互通） | - 仅需放入 `relay-server.exe`（**不需要安装 OpenSSH**）<br>- 首次配置防火墙规则时需**管理员 PowerShell** 权限 |
+| **目标主机** | Windows 10 / 11 或 Windows Server<br>**零部署**（不装本工具任何程序） | - **OpenSSH Server**（`22` 端口，仅在笔记本**正向 SSH / SFTP** 连目标机时需要）<br>- **MySQL**（`3306` 端口，仅在笔记本**正向连数据库**时需要）<br>- **OpenSSH Client**（Win10 1809+ / Win11 默认自带，用于**反向 `ssh -p 2200`**）<br>- 系统自带 **`mstsc`**（用于**反向远程桌面**） |
+
 ---
 
 ## 2. 首次使用准备（只需做一次）
