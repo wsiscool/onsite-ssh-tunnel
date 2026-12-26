@@ -52,7 +52,12 @@ export interface Messages {
   hideCode: string
   connectBtn: string
   disconnectBtn: string
+  cancelReconnectBtn: string
   connectingBtn: string
+  reconnectingTitle: string
+  reconnectingSubtitle: string
+  relayShutdownError: string
+  reconnectTimeoutError: string
   activeTargetTitle: string
   activeTargetHint: string
   notConnected: string
@@ -121,7 +126,13 @@ const EN: Messages = {
   hideCode: 'Hide',
   connectBtn: 'Connect Tunnel',
   disconnectBtn: 'Disconnect',
+  cancelReconnectBtn: 'Cancel Reconnect',
   connectingBtn: 'Connecting...',
+  reconnectingTitle: 'Reconnecting to relay server...',
+  reconnectingSubtitle:
+    'Will recover automatically if the cable is plugged back in. Click below to cancel if the relay server was closed.',
+  relayShutdownError: 'Relay server was closed. Tunnel disconnected.',
+  reconnectTimeoutError: 'Relay server is unreachable. Stopped reconnecting automatically.',
   activeTargetTitle: 'Active Target Server',
   activeTargetHint: 'Read-only · switch on relay console',
   notConnected: 'Not connected',
@@ -190,7 +201,12 @@ const ZH: Messages = {
   hideCode: '隐藏',
   connectBtn: '连接隧道',
   disconnectBtn: '断开连接',
+  cancelReconnectBtn: '取消重连',
   connectingBtn: '正在连接...',
+  reconnectingTitle: '正在重连中转服务器...',
+  reconnectingSubtitle: '网线插回后会自动恢复；如已关闭中转机，点击下方按钮取消重连。',
+  relayShutdownError: '中转服务器已关闭，隧道已断开。',
+  reconnectTimeoutError: '中转服务器无响应，已自动停止重连。',
   activeTargetTitle: '当前目标服务器',
   activeTargetHint: '只读 · 在中转服务器控制台切换',
   notConnected: '未连接',

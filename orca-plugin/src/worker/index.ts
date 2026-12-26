@@ -11,7 +11,7 @@ import { TunnelEngineManager, type TunnelEngine } from './engine.ts'
 
 const execFileAsync = promisify(execFile)
 
-export const REQUIRED_ENGINE_VERSION = '0.1.5'
+export const REQUIRED_ENGINE_VERSION = '0.1.6'
 const SECRET_PAIRING_CODE = 'pairing-code'
 const DEFAULT_FORWARDS = [
   { local_port: 2222, target_port: 22 },
@@ -121,6 +121,18 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
           title: m.alreadyBoundTitle,
           body: m.alreadyBoundBody
         })
+      } else if (ev.code === 'relay_shutdown') {
+        snapshot.status = 'offline'
+        snapshot.targetIp = ''
+        snapshot.errorMessage = m.relayShutdownError
+        pushLog(m.relayShutdownError)
+        void stopEngine()
+      } else if (ev.code === 'reconnect_timeout') {
+        snapshot.status = 'offline'
+        snapshot.targetIp = ''
+        snapshot.errorMessage = m.reconnectTimeoutError
+        pushLog(m.reconnectTimeoutError)
+        void stopEngine()
       } else if (ev.code === 'invalid_token' || ev.code === 'engine_spawn_error') {
         snapshot.status = 'offline'
         if (ev.error) {

@@ -269,7 +269,7 @@ test('engine process is auto-stopped on connect failure, fatal auth error, and o
   let openedDir = ''
   const ctrl = createWorkerController(api, {
     exePath: process.execPath,
-    probeEngineVersion: async () => '0.1.5',
+    probeEngineVersion: async () => '0.1.6',
     openDirectory: (dir) => { openedDir = dir },
     engineFactory: (onEvent) => {
       emitEvent = onEvent
@@ -320,6 +320,24 @@ test('engine process is auto-stopped on connect failure, fatal auth error, and o
   emitEvent({ type: 'state', status: 'online', target_ip: '10.10.2.88' })
   await panelHandlers.get('tunnel.openEngineDir')()
   assert.equal(stopCount, 3)
+
+  // relay_shutdown stops engine immediately and transitions to offline
+  emitEvent({ type: 'state', status: 'offline', code: 'relay_shutdown', error: 'relay server shut down' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(stopCount, 4)
+  assert.equal(ctrl.getSnapshot().status, 'offline')
+  assert.equal(ctrl.getSnapshot().targetIp, '')
+
+  // reconnect_timeout stops engine immediately and transitions to offline
+  await panelHandlers.get('tunnel.connect')({
+    relayAddress: '192.168.5.107:7443',
+    pairingCode: '4829',
+    operator: 'alice'
+  })
+  emitEvent({ type: 'state', status: 'offline', code: 'reconnect_timeout', error: 'relay server unreachable' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(stopCount, 5)
+  assert.equal(ctrl.getSnapshot().status, 'offline')
 
   await ctrl.dispose()
 })

@@ -14,7 +14,7 @@ const INITIAL: TunnelSnapshot = {
   hasSavedPairingCode: false,
   engineReady: true,
   engineVersion: '',
-  requiredEngineVersion: '0.1.5',
+  requiredEngineVersion: '0.1.6',
   engineOutdated: false,
   enginePath: '',
   engineDir: '',
@@ -150,7 +150,7 @@ function App() {
   }
 
   const isOnline = snap.status === 'online'
-  const isActive = snap.status === 'online' || snap.status === 'reconnecting'
+  const isReconnecting = snap.status === 'reconnecting'
   const statusLabel =
     snap.status === 'online'
       ? m.statusOnline
@@ -220,7 +220,7 @@ function App() {
           </div>
         )}
 
-        {snap.errorMessage && (
+        {snap.errorMessage && !isReconnecting && (
           <div class="alert alert-danger" role="alert">
             <span>
               {snap.errorCode === 'fingerprint_mismatch' ? m.fingerprintMismatchError : snap.errorMessage}
@@ -228,14 +228,14 @@ function App() {
           </div>
         )}
 
-        {isActive ? (
+        {isOnline ? (
           <section class="card target-card">
             <div class="card-head">
               <span class="section-title">{m.activeTargetTitle}</span>
               <span class="section-hint">{m.activeTargetHint}</span>
             </div>
             <div class={`target-display ${snap.targetIp ? 'target-active' : 'target-empty'}`}>
-              <span class={`status-dot status-dot-${snap.status}`} />
+              <span class="status-dot status-dot-online" />
               <span class="target-ip">{snap.targetIp || m.notConnected}</span>
             </div>
 
@@ -260,6 +260,23 @@ function App() {
             <div class="actions">
               <button class="btn btn-danger" type="button" disabled={busy} onClick={onDisconnect}>
                 {m.disconnectBtn}
+              </button>
+            </div>
+          </section>
+        ) : isReconnecting ? (
+          <section class="card reconnecting-card" role="status">
+            <div class="reconnecting-head">
+              <span class="spinner" aria-hidden="true" />
+              <div class="reconnecting-text">
+                <div class="reconnecting-title">{m.reconnectingTitle}</div>
+                {snap.relayAddress && <code class="reconnecting-addr">{snap.relayAddress}</code>}
+              </div>
+            </div>
+            <p class="reconnecting-desc">{m.reconnectingSubtitle}</p>
+            {snap.errorMessage && <div class="reconnecting-detail">{snap.errorMessage}</div>}
+            <div class="actions">
+              <button class="btn btn-cancel-reconnect" type="button" disabled={busy} onClick={onDisconnect}>
+                {m.cancelReconnectBtn}
               </button>
             </div>
           </section>

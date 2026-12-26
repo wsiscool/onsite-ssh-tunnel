@@ -19,8 +19,8 @@ import (
 	"ssh-tunneling/internal/tunnel"
 )
 
-// version can be overridden at build time via -ldflags "-X main.version=0.1.5".
-var version = "0.1.5"
+// version can be overridden at build time via -ldflags "-X main.version=0.1.6".
+var version = "0.1.6"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print engine version and exit")

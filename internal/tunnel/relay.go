@@ -231,11 +231,16 @@ func (s *RelayServer) Close() error {
 	s.entryMu.Unlock()
 	s.mu.Lock()
 	sess := s.activeSession
+	ctrl := s.activeCtrlStream
 	s.activeSession = nil
 	s.activeCtrlStream = nil
 	s.activeResumeCred = ""
 	s.activeOperator = ""
 	s.mu.Unlock()
+	if ctrl != nil {
+		_ = ctrl.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+		_ = protocol.WriteJSONLine(ctrl, protocol.ControlMessage{Type: protocol.CtrlTypeRelayShutdown})
+	}
 	if sess != nil {
 		_ = sess.Close()
 	}

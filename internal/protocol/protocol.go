@@ -33,6 +33,7 @@ const (
 
 	CtrlTypeTargetChanged = "target_changed"
 	CtrlTypeDisconnect    = "disconnect"
+	CtrlTypeRelayShutdown = "relay_shutdown"
 )
 
 // GenerateEphemeralCert creates a fresh in-memory ECDSA P-256 self-signed TLS certificate

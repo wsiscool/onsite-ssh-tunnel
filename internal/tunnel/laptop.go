@@ -21,20 +21,23 @@ var (
 	ErrFingerprintMismatch = errors.New("TLS certificate fingerprint mismatch; re-enter pairing code")
 	ErrAlreadyBound        = errors.New("relay server is already bound by another laptop")
 	ErrInvalidToken        = errors.New("invalid pairing token")
+	ErrRelayShutdown       = errors.New("relay server shut down")
+	ErrReconnectTimeout    = errors.New("relay server unreachable; stopped reconnecting")
 )
 
 // LaptopOptions configures a LaptopClient instance.
 type LaptopOptions struct {
-	RelayAddress      string
-	PairingCode       string
-	Operator          string
-	LocalSSHPort      int
-	Forwards          []config.PortForward
-	StateWriter       *routing.StateWriter
-	HeartbeatInterval time.Duration
-	HeartbeatTimeout  time.Duration
-	OnEvent           func(ev protocol.RPCEvent)
-	Logger            func(format string, args ...any)
+	RelayAddress         string
+	PairingCode          string
+	Operator             string
+	LocalSSHPort         int
+	Forwards             []config.PortForward
+	StateWriter          *routing.StateWriter
+	HeartbeatInterval    time.Duration
+	HeartbeatTimeout     time.Duration
+	MaxReconnectDuration time.Duration
+	OnEvent              func(ev protocol.RPCEvent)
+	Logger               func(format string, args ...any)
 }
 
 // LaptopClient maintains the persistent tunnel to relay-server and local loopback listeners.
@@ -78,6 +81,9 @@ func NewLaptopClient(opts LaptopOptions) (*LaptopClient, error) {
 	}
 	if opts.HeartbeatTimeout <= 0 {
 		opts.HeartbeatTimeout = 10 * time.Second
+	}
+	if opts.MaxReconnectDuration == 0 {
+		opts.MaxReconnectDuration = 30 * time.Second
 	}
 	if opts.Logger == nil {
 		opts.Logger = func(string, ...any) {}
@@ -171,34 +177,56 @@ func (c *LaptopClient) Stop() {
 }
 
 func (c *LaptopClient) closeListeners() {
-	for _, ln := range c.listeners {
+	c.mu.Lock()
+	lns := c.listeners
+	c.listeners = nil
+	c.mu.Unlock()
+	for _, ln := range lns {
 		_ = ln.Close()
 	}
-	c.listeners = nil
 }
 
 func (c *LaptopClient) connectLoop() {
 	backoff := 500 * time.Millisecond
 	const maxBackoff = 5 * time.Second
+	var reconnectStart time.Time
 
 	for {
 		if c.ctx.Err() != nil {
 			return
 		}
-		err := c.runOnce()
+		wasOnline, err := c.runOnce()
 		if c.ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, ErrFingerprintMismatch) {
+			c.closeListeners()
 			c.setState(routing.StatusOffline, "", "fingerprint_mismatch", err.Error())
 			return
 		}
 		if errors.Is(err, ErrInvalidToken) {
+			c.closeListeners()
 			c.setState(routing.StatusOffline, "", protocol.AuthErrInvalidToken, err.Error())
 			return
 		}
 		if errors.Is(err, ErrAlreadyBound) {
+			c.closeListeners()
 			c.setState(routing.StatusOffline, "", protocol.AuthErrAlreadyBound, err.Error())
+			return
+		}
+		if errors.Is(err, ErrRelayShutdown) {
+			c.closeListeners()
+			c.setState(routing.StatusOffline, "", "relay_shutdown", err.Error())
+			return
+		}
+
+		if wasOnline || reconnectStart.IsZero() {
+			reconnectStart = time.Now()
+			backoff = 500 * time.Millisecond
+		}
+		if c.opts.MaxReconnectDuration > 0 && time.Since(reconnectStart) >= c.opts.MaxReconnectDuration {
+			c.closeListeners()
+			c.setState(routing.StatusOffline, "", "reconnect_timeout", ErrReconnectTimeout.Error())
 			return
 		}
 
@@ -221,7 +249,7 @@ func (c *LaptopClient) connectLoop() {
 	}
 }
 
-func (c *LaptopClient) runOnce() error {
+func (c *LaptopClient) runOnce() (bool, error) {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}
 	tlsCfg := &tls.Config{
 		InsecureSkipVerify: true, // Ephemeral self-signed cert over direct Ethernet link; verified via 4-digit pairing code (and optional fp80 if provided)
@@ -246,9 +274,9 @@ func (c *LaptopClient) runOnce() error {
 	conn, err := tlsDialer.DialContext(c.ctx, "tcp4", c.opts.RelayAddress)
 	if err != nil {
 		if errors.Is(err, ErrFingerprintMismatch) {
-			return ErrFingerprintMismatch
+			return false, ErrFingerprintMismatch
 		}
-		return err
+		return false, err
 	}
 	stopCloseOnCancel := context.AfterFunc(c.ctx, func() {
 		_ = conn.Close()
@@ -264,13 +292,13 @@ func (c *LaptopClient) runOnce() error {
 	sess, err := yamux.Client(conn, ycfg)
 	if err != nil {
 		_ = conn.Close()
-		return err
+		return false, err
 	}
 
 	ctrlStream, err := sess.Open()
 	if err != nil {
 		_ = sess.Close()
-		return err
+		return false, err
 	}
 
 	c.mu.Lock()
@@ -284,14 +312,14 @@ func (c *LaptopClient) runOnce() error {
 		Version:          protocol.ProtocolVersion,
 	}); err != nil {
 		_ = sess.Close()
-		return err
+		return false, err
 	}
 
 	_ = ctrlStream.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var resp protocol.AuthResponse
 	if err := protocol.ReadJSONLine(ctrlStream, &resp); err != nil {
 		_ = sess.Close()
-		return err
+		return false, err
 	}
 	_ = ctrlStream.SetReadDeadline(time.Time{})
 
@@ -299,11 +327,11 @@ func (c *LaptopClient) runOnce() error {
 		_ = sess.Close()
 		switch resp.Code {
 		case protocol.AuthErrAlreadyBound:
-			return ErrAlreadyBound
+			return false, ErrAlreadyBound
 		case protocol.AuthErrInvalidToken:
-			return ErrInvalidToken
+			return false, ErrInvalidToken
 		default:
-			return fmt.Errorf("relay auth failed: %s", resp.Error)
+			return false, fmt.Errorf("relay auth failed: %s", resp.Error)
 		}
 	}
 
@@ -311,7 +339,7 @@ func (c *LaptopClient) runOnce() error {
 	if c.ctx.Err() != nil {
 		c.mu.Unlock()
 		_ = sess.Close()
-		return c.ctx.Err()
+		return false, c.ctx.Err()
 	}
 	c.session = sess
 	c.ctrlStream = ctrlStream
@@ -321,8 +349,10 @@ func (c *LaptopClient) runOnce() error {
 
 	c.setState(routing.StatusOnline, resp.TargetIP, "", "")
 
-	// Watch control stream for TargetChanged events.
+	// Watch control stream for TargetChanged and RelayShutdown events.
 	ctrlDone := make(chan struct{})
+	var relayShutdownMu sync.Mutex
+	relayShutdown := false
 	go func() {
 		defer close(ctrlDone)
 		for {
@@ -330,18 +360,27 @@ func (c *LaptopClient) runOnce() error {
 			if err := protocol.ReadJSONLine(ctrlStream, &msg); err != nil {
 				return
 			}
-			if msg.Type == protocol.CtrlTypeTargetChanged && msg.TargetIP != "" {
-				c.mu.Lock()
-				c.targetIP = msg.TargetIP
-				c.mu.Unlock()
-				c.setState(routing.StatusOnline, msg.TargetIP, "", "")
-				c.emit(protocol.RPCEvent{
-					Type:     "target_changed",
-					Status:   routing.StatusOnline,
-					TargetIP: msg.TargetIP,
-					RelayIP:  c.relayIP,
-					Forwards: c.opts.Forwards,
-				})
+			switch msg.Type {
+			case protocol.CtrlTypeTargetChanged:
+				if msg.TargetIP != "" {
+					c.mu.Lock()
+					c.targetIP = msg.TargetIP
+					c.mu.Unlock()
+					c.setState(routing.StatusOnline, msg.TargetIP, "", "")
+					c.emit(protocol.RPCEvent{
+						Type:     "target_changed",
+						Status:   routing.StatusOnline,
+						TargetIP: msg.TargetIP,
+						RelayIP:  c.relayIP,
+						Forwards: c.opts.Forwards,
+					})
+				}
+			case protocol.CtrlTypeRelayShutdown:
+				relayShutdownMu.Lock()
+				relayShutdown = true
+				relayShutdownMu.Unlock()
+				_ = sess.Close()
+				return
 			}
 		}
 	}()
@@ -364,7 +403,14 @@ func (c *LaptopClient) runOnce() error {
 		c.ctrlStream = nil
 	}
 	c.mu.Unlock()
-	return errors.New("tunnel session closed")
+
+	relayShutdownMu.Lock()
+	wasShutdown := relayShutdown
+	relayShutdownMu.Unlock()
+	if wasShutdown {
+		return true, ErrRelayShutdown
+	}
+	return true, errors.New("tunnel session closed")
 }
 
 func (c *LaptopClient) handleReverseStream(stream net.Conn) {

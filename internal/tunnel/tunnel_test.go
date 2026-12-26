@@ -716,3 +716,90 @@ func TestGlobalAuthFailureRotatesPairingCode(t *testing.T) {
 		t.Fatal("expected pairing code rotation after 3 global auth failures")
 	}
 }
+
+func TestRelayShutdownTransitionsClientImmediatelyToOffline(t *testing.T) {
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:      "127.0.0.1:0",
+		EntryAddr:        "127.0.0.1:0",
+		TargetController: targetCtrl,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+
+	shutdownEv := make(chan protocol.RPCEvent, 1)
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  relay.PairingCode(),
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		StateWriter:  routing.NewStateWriter(filepath.Join(t.TempDir(), "s.json")),
+		OnEvent: func(ev protocol.RPCEvent) {
+			if ev.Code == "relay_shutdown" {
+				select {
+				case shutdownEv <- ev:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+	waitForStatus(t, client, routing.StatusOnline, 3*time.Second)
+
+	// Closing relay should send relay_shutdown and move client directly to offline.
+	_ = relay.Close()
+	select {
+	case ev := <-shutdownEv:
+		if ev.Status != routing.StatusOffline {
+			t.Fatalf("expected offline status on relay_shutdown, got %q", ev.Status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for relay_shutdown event")
+	}
+}
+
+func TestReconnectTimeoutTransitionsClientToOffline(t *testing.T) {
+	// Allocate a free port and immediately close it so dial fails fast with connection refused.
+	deadPort := freePort(t)
+	timeoutEv := make(chan protocol.RPCEvent, 1)
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress:         fmt.Sprintf("127.0.0.1:%d", deadPort),
+		PairingCode:          "4829",
+		Forwards:             []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		StateWriter:          routing.NewStateWriter(filepath.Join(t.TempDir(), "s.json")),
+		MaxReconnectDuration: 600 * time.Millisecond,
+		OnEvent: func(ev protocol.RPCEvent) {
+			if ev.Code == "reconnect_timeout" {
+				select {
+				case timeoutEv <- ev:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+
+	select {
+	case ev := <-timeoutEv:
+		if ev.Status != routing.StatusOffline {
+			t.Fatalf("expected offline status on reconnect_timeout, got %q", ev.Status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for reconnect_timeout event")
+	}
+}
