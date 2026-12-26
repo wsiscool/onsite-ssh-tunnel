@@ -232,3 +232,94 @@ test('engine shutdown timeout force-kills unresponsive child process cleanly', a
   assert.ok(elapsed < 1500, `expected force-kill within timeout, took ${elapsed}ms`)
   assert.equal(mgr.isRunning(), false)
 })
+
+test('outdated or legacy engine version sets engineOutdated and matching version clears it', async () => {
+  const { api, panelHandlers } = createMockApi()
+  let probedVersion = ''
+  const ctrl = createWorkerController(api, {
+    exePath: process.execPath,
+    probeEngineVersion: async () => probedVersion
+  })
+
+  // Legacy binary (empty version output)
+  let snap = await panelHandlers.get('tunnel.getState')()
+  assert.equal(snap.engineReady, true)
+  assert.equal(snap.engineOutdated, true)
+  assert.equal(snap.engineVersion, '')
+
+  // Old version
+  probedVersion = '0.1.3'
+  snap = await panelHandlers.get('tunnel.checkEngine')()
+  assert.equal(snap.engineOutdated, true)
+  assert.equal(snap.engineVersion, '0.1.3')
+
+  // Matching version
+  probedVersion = snap.requiredEngineVersion
+  snap = await panelHandlers.get('tunnel.checkEngine')()
+  assert.equal(snap.engineOutdated, false)
+  assert.equal(snap.engineVersion, snap.requiredEngineVersion)
+
+  await ctrl.dispose()
+})
+
+test('engine process is auto-stopped on connect failure, fatal auth error, and openEngineDir when not online', async () => {
+  const { api, panelHandlers } = createMockApi()
+  let emitEvent = null
+  let stopCount = 0
+  let openedDir = ''
+  const ctrl = createWorkerController(api, {
+    exePath: process.execPath,
+    probeEngineVersion: async () => '0.1.5',
+    openDirectory: (dir) => { openedDir = dir },
+    engineFactory: (onEvent) => {
+      emitEvent = onEvent
+      return {
+        connect() {},
+        async stop() { stopCount += 1 }
+      }
+    }
+  })
+
+  // Connect failure (response ok:false) stops idle engine automatically
+  await panelHandlers.get('tunnel.connect')({
+    relayAddress: '192.168.5.107:7443',
+    pairingCode: '4829',
+    operator: 'alice'
+  })
+  emitEvent({ type: 'response', id: '1', ok: false, error: 'pairing code must be 4 digits' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(stopCount, 1)
+
+  // Fatal invalid_token state stops engine automatically
+  await panelHandlers.get('tunnel.connect')({
+    relayAddress: '192.168.5.107:7443',
+    pairingCode: '4829',
+    operator: 'alice'
+  })
+  emitEvent({ type: 'state', status: 'offline', code: 'invalid_token', error: 'invalid token' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(stopCount, 2)
+
+  // openEngineDir while reconnecting stops engine so user can overwrite exe without Task Manager
+  await panelHandlers.get('tunnel.connect')({
+    relayAddress: '192.168.5.107:7443',
+    pairingCode: '4829',
+    operator: 'alice'
+  })
+  const res1 = await panelHandlers.get('tunnel.openEngineDir')()
+  assert.equal(res1.ok, true)
+  assert.ok(openedDir.length > 0)
+  assert.equal(stopCount, 3)
+
+  // openEngineDir while online does NOT disrupt active tunnel
+  await panelHandlers.get('tunnel.connect')({
+    relayAddress: '192.168.5.107:7443',
+    pairingCode: '4829',
+    operator: 'alice'
+  })
+  emitEvent({ type: 'state', status: 'online', target_ip: '10.10.2.88' })
+  await panelHandlers.get('tunnel.openEngineDir')()
+  assert.equal(stopCount, 3)
+
+  await ctrl.dispose()
+})

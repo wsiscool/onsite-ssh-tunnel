@@ -1,13 +1,17 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { getMessages, normalizeLanguageSetting, resolveLocale } from '../shared/i18n.ts'
 import type { ConnectInput, RPCEvent, SetLanguageInput, TunnelSnapshot } from '../shared/types.ts'
 import { TunnelEngineManager, type TunnelEngine } from './engine.ts'
 
+const execFileAsync = promisify(execFile)
+
+export const REQUIRED_ENGINE_VERSION = '0.1.5'
 const SECRET_PAIRING_CODE = 'pairing-code'
 const DEFAULT_FORWARDS = [
   { local_port: 2222, target_port: 22 },
@@ -18,6 +22,8 @@ export interface WorkerControllerOptions {
   exePath?: string
   shutdownTimeoutMs?: number
   engineFactory?: (onEvent: (ev: RPCEvent) => void) => TunnelEngine
+  probeEngineVersion?: (exePath: string) => Promise<string>
+  openDirectory?: (dir: string) => void
 }
 
 export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControllerOptions = {}) {
@@ -29,6 +35,9 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     language: 'auto',
     hasSavedPairingCode: false,
     engineReady: false,
+    engineVersion: '',
+    requiredEngineVersion: REQUIRED_ENGINE_VERSION,
+    engineOutdated: false,
     enginePath: '',
     engineDir: '',
     forwards: [...DEFAULT_FORWARDS],
@@ -99,6 +108,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       if (ev.code === 'fingerprint_mismatch') {
         snapshot.status = 'offline'
         pushLog(m.fingerprintMismatchError)
+        void stopEngine()
         void api.host.call('notifications.show', {
           title: m.rePairingTitle,
           body: m.rePairingBody
@@ -106,10 +116,18 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       } else if (ev.code === 'already_bound') {
         snapshot.status = 'offline'
         pushLog(m.alreadyBoundBody)
+        void stopEngine()
         void api.host.call('notifications.show', {
           title: m.alreadyBoundTitle,
           body: m.alreadyBoundBody
         })
+      } else if (ev.code === 'invalid_token' || ev.code === 'engine_spawn_error') {
+        snapshot.status = 'offline'
+        if (ev.error) {
+          snapshot.errorMessage = m.connectFailedError(ev.error)
+          pushLog(m.connectFailedLog(ev.error))
+        }
+        void stopEngine()
       } else if (ev.error) {
         snapshot.errorMessage = m.connectFailedError(ev.error)
         pushLog(m.connectFailedLog(ev.error))
@@ -133,6 +151,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       const detail = ev.error || ''
       snapshot.errorMessage = m.connectFailedError(detail)
       pushLog(m.connectFailedLog(detail || 'unknown error'))
+      void stopEngine()
       broadcastSnapshot()
       return
     }
@@ -155,19 +174,60 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     return defaultUserBin
   }
 
-  function refreshEngineStatus() {
+  async function probeVersion(exePath: string): Promise<string> {
+    if (opts.probeEngineVersion) {
+      return (await opts.probeEngineVersion(exePath)).trim()
+    }
+    try {
+      const { stdout } = await execFileAsync(exePath, ['--version'], {
+        timeout: 2000,
+        windowsHide: true
+      })
+      return (stdout || '').trim().split(/\r?\n/)[0]?.trim() ?? ''
+    } catch {
+      return ''
+    }
+  }
+
+  async function refreshEngineStatus() {
     const resolved = resolveEnginePath(configuredEnginePath)
     snapshot.enginePath = resolved
     snapshot.engineDir = path.dirname(resolved)
-    snapshot.engineReady = opts.engineFactory ? true : fs.existsSync(resolved)
+    if (opts.engineFactory && !opts.probeEngineVersion) {
+      snapshot.engineReady = true
+      snapshot.engineVersion = REQUIRED_ENGINE_VERSION
+      snapshot.engineOutdated = false
+      return
+    }
+    const exists = fs.existsSync(resolved)
+    snapshot.engineReady = exists
+    if (!exists) {
+      snapshot.engineVersion = ''
+      snapshot.engineOutdated = false
+      return
+    }
+    const ver = await probeVersion(resolved)
+    snapshot.engineVersion = ver
+    snapshot.engineOutdated = ver !== REQUIRED_ENGINE_VERSION
   }
 
   let configuredEnginePath = ''
   let engine: TunnelEngine | null = null
 
+  async function stopEngine() {
+    if (engine) {
+      const cur = engine
+      engine = null
+      await cur.stop()
+    }
+  }
+
   function getOrCreateEngine(): TunnelEngine {
     if (engine) return engine
-    refreshEngineStatus()
+    if (!snapshot.enginePath) {
+      snapshot.enginePath = resolveEnginePath(configuredEnginePath)
+      snapshot.engineDir = path.dirname(snapshot.enginePath)
+    }
     engine = opts.engineFactory
       ? opts.engineFactory(handleEngineEvent)
       : new TunnelEngineManager(snapshot.enginePath, handleEngineEvent, opts.shutdownTimeoutMs ?? 3000)
@@ -187,7 +247,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     configuredEnginePath = ep.trim()
     snapshot.language = normalizeLanguageSetting(settings.language)
     snapshot.hasSavedPairingCode = Boolean(savedSecret && savedSecret.trim())
-    refreshEngineStatus()
+    await refreshEngineStatus()
     void syncStatusBar()
   }
 
@@ -196,7 +256,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
   const disposables: Disposable[] = [
     api.panels.handle('tunnel.getState', async () => {
       await initPromise
-      refreshEngineStatus()
+      await refreshEngineStatus()
       return { ...snapshot }
     }),
 
@@ -204,18 +264,23 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       await initPromise
       const settings = await api.settings.get()
       configuredEnginePath = typeof settings.enginePath === 'string' ? settings.enginePath.trim() : ''
-      refreshEngineStatus()
+      await refreshEngineStatus()
       broadcastSnapshot()
       return { ...snapshot }
     }),
 
     api.panels.handle('tunnel.openEngineDir', async () => {
       await initPromise
-      refreshEngineStatus()
+      if (snapshot.status !== 'online') {
+        await stopEngine()
+      }
+      await refreshEngineStatus()
       const targetDir = snapshot.engineDir || path.dirname(defaultUserBin)
       try {
         fs.mkdirSync(targetDir, { recursive: true })
-        if (process.platform === 'win32') {
+        if (opts.openDirectory) {
+          opts.openDirectory(targetDir)
+        } else if (process.platform === 'win32') {
           const child = spawn('explorer.exe', [targetDir], { detached: true, stdio: 'ignore' })
           child.unref()
         } else if (process.platform === 'darwin') {
@@ -288,10 +353,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
 
     api.panels.handle('tunnel.disconnect', async () => {
       const m = currentMessages()
-      if (engine) {
-        await engine.stop()
-        engine = null
-      }
+      await stopEngine()
       snapshot.status = 'offline'
       snapshot.targetIp = ''
       snapshot.errorCode = ''
@@ -324,10 +386,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     handleEngineEvent,
     async dispose() {
       for (const d of disposables) d.dispose()
-      if (engine) {
-        await engine.stop()
-        engine = null
-      }
+      await stopEngine()
     }
   }
 }

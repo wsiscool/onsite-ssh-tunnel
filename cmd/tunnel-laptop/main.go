@@ -19,11 +19,20 @@ import (
 	"ssh-tunneling/internal/tunnel"
 )
 
+// version can be overridden at build time via -ldflags "-X main.version=0.1.5".
+var version = "0.1.5"
+
 func main() {
+	showVersion := flag.Bool("version", false, "print engine version and exit")
 	stdioRPC := flag.Bool("stdio-rpc", false, "run in JSON-RPC mode over stdin/stdout (for Orca plugin hosting)")
 	cfgPathFlag := flag.String("config", "", "path to config.yaml (standalone mode)")
 	statePathFlag := flag.String("state-file", "", "override current-target.json path")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	statePath := strings.TrimSpace(*statePathFlag)
 	if statePath == "" {

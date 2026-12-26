@@ -15,6 +15,9 @@ export type TunnelSnapshot = {
   language: LanguageSetting
   hasSavedPairingCode: boolean
   engineReady: boolean
+  engineVersion: string
+  requiredEngineVersion: string
+  engineOutdated: boolean
   enginePath: string
   engineDir: string
   forwards: PortForward[]

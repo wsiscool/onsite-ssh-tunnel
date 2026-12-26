@@ -13,6 +13,9 @@ const INITIAL: TunnelSnapshot = {
   language: 'auto',
   hasSavedPairingCode: false,
   engineReady: true,
+  engineVersion: '',
+  requiredEngineVersion: '0.1.5',
+  engineOutdated: false,
   enginePath: '',
   engineDir: '',
   forwards: [
@@ -181,16 +184,25 @@ function App() {
       </header>
 
       <main class="content">
-        {!snap.engineReady && (
+        {(!snap.engineReady || snap.engineOutdated) && (
           <section class="card engine-card" role="alert">
             <div class="engine-head">
-              <span class="engine-title">{m.engineMissingTitle}</span>
+              <span class="engine-title">
+                {snap.engineOutdated ? m.engineOutdatedTitle : m.engineMissingTitle}
+              </span>
             </div>
-            <p class="engine-desc">{m.engineMissingBody}</p>
+            <p class="engine-desc">
+              {snap.engineOutdated
+                ? m.engineOutdatedBody(
+                    snap.engineVersion || m.engineLegacyVersion,
+                    snap.requiredEngineVersion
+                  )
+                : m.engineMissingBody}
+            </p>
             {snap.engineDir && <code class="engine-path">{snap.engineDir}</code>}
             <div class="engine-actions">
               <button class="btn-sm btn-sm-primary" type="button" onClick={onOpenDownload}>
-                {m.engineDownloadBtn}
+                {snap.engineOutdated ? m.engineUpdateBtn : m.engineDownloadBtn}
               </button>
               <button class="btn-sm" type="button" onClick={onOpenEngineDir}>
                 {m.engineOpenDirBtn}
@@ -294,7 +306,12 @@ function App() {
             </div>
 
             <div class="actions">
-              <button class="btn btn-primary" type="button" disabled={busy || !snap.engineReady} onClick={onConnect}>
+              <button
+                class="btn btn-primary"
+                type="button"
+                disabled={busy || !snap.engineReady || snap.engineOutdated}
+                onClick={onConnect}
+              >
                 {busy ? m.connectingBtn : m.connectBtn}
               </button>
             </div>
@@ -302,10 +319,20 @@ function App() {
         )}
 
         <div class="log-toggle-wrap">
-          <button class="log-toggle-btn" type="button" onClick={() => setShowLogs((v) => !v)}>
-            <span>{showLogs ? '▾' : '▸'} {m.activityLogTitle}</span>
-            <span class="log-count">{snap.logs.length}</span>
-          </button>
+          <div class="footer-row">
+            <button class="log-toggle-btn" type="button" onClick={() => setShowLogs((v) => !v)}>
+              <span>{showLogs ? '▾' : '▸'} {m.activityLogTitle}</span>
+              <span class="log-count">{snap.logs.length}</span>
+            </button>
+            <button
+              class="footer-dir-btn"
+              type="button"
+              title={snap.engineDir || ''}
+              onClick={onOpenEngineDir}
+            >
+              {m.engineFolderFooterBtn}
+            </button>
+          </div>
           {showLogs && (
             <pre class="logs">{snap.logs.length > 0 ? snap.logs.join('\n') : m.idleLog}</pre>
           )}

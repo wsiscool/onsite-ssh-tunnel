@@ -65,8 +65,13 @@ export interface Messages {
   langToggleLabel: string
   engineMissingTitle: string
   engineMissingBody: string
+  engineOutdatedTitle: string
+  engineOutdatedBody: (current: string, required: string) => string
+  engineLegacyVersion: string
   engineDownloadBtn: string
+  engineUpdateBtn: string
   engineOpenDirBtn: string
+  engineFolderFooterBtn: string
   engineRecheckBtn: string
   engineReadyBadge: string
   statusNotifyOnline: (targetIp: string, ports: string) => string
@@ -130,8 +135,14 @@ const EN: Messages = {
   engineMissingTitle: 'Background Engine Not Found (tunnel-laptop.exe)',
   engineMissingBody:
     'Download tunnel-laptop.exe and place it into the folder below. Do NOT double-click or run it manually — Orca will start it automatically.',
+  engineOutdatedTitle: 'Engine Update Required (tunnel-laptop.exe)',
+  engineOutdatedBody: (cur, req) =>
+    `Installed engine (${cur}) does not match plugin v${req}. Download the latest tunnel-laptop.exe and overwrite it in the folder below — idle engine processes are stopped automatically.`,
+  engineLegacyVersion: 'legacy / unknown',
   engineDownloadBtn: 'Download Engine',
+  engineUpdateBtn: 'Download Latest',
   engineOpenDirBtn: 'Open Engine Folder',
+  engineFolderFooterBtn: 'Engine Folder',
   engineRecheckBtn: 'Re-check',
   engineReadyBadge: 'Engine Ready',
   statusNotifyOnline: (ip, ports) => `Online | Target: ${ip} | Ports: ${ports}`,
@@ -193,8 +204,14 @@ const ZH: Messages = {
   engineMissingTitle: '未检测到后台隧道引擎（tunnel-laptop.exe）',
   engineMissingBody:
     '请下载 tunnel-laptop.exe 后直接放入下方目录，无需手动双击运行——点击「连接隧道」时插件会自动在后台启动它。',
+  engineOutdatedTitle: '需要更新后台隧道引擎（tunnel-laptop.exe）',
+  engineOutdatedBody: (cur, req) =>
+    `当前引擎版本（${cur}）与插件 v${req} 不一致。请下载新版 tunnel-laptop.exe 并直接覆盖放入下方目录（点击「打开存放目录」时会自动释放占用，无需手动结束进程）。`,
+  engineLegacyVersion: '旧版',
   engineDownloadBtn: '下载引擎',
+  engineUpdateBtn: '下载新版引擎',
   engineOpenDirBtn: '打开存放目录',
+  engineFolderFooterBtn: '引擎目录',
   engineRecheckBtn: '重新检测',
   engineReadyBadge: '引擎已就绪',
   statusNotifyOnline: (ip, ports) => `在线 | 目标: ${ip} | 端口: ${ports}`,

@@ -26,7 +26,10 @@ try {
     $env:GOARCH = "amd64"
     $env:CGO_ENABLED = "0"
 
-    Write-Host "[1/4] Building relay-server.exe..."
+    $manifest = Get-Content (Join-Path $repoRoot "orca-plugin\orca-plugin.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $appVersion = [string]$manifest.version
+
+    Write-Host "[1/4] Building relay-server.exe (v$appVersion)..."
     $relayOut = Join-Path $distShare "relay-server.exe"
     if ([string]::IsNullOrWhiteSpace($AdminPublicKey)) {
         Write-Warning "No -AdminPublicKey provided: relay-server.exe will start with discovery DISABLED unless admin_public_key is set in config.yaml."
@@ -37,9 +40,9 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "Failed to build relay-server.exe" }
 
-    Write-Host "[2/4] Building tunnel-laptop.exe (for GitHub Release / %USERPROFILE%\.ssh-tunnel\bin\)..."
+    Write-Host "[2/4] Building tunnel-laptop.exe (v$appVersion, for GitHub Release / %USERPROFILE%\.ssh-tunnel\bin\)..."
     $laptopOut = Join-Path $distShare "tunnel-laptop.exe"
-    & go build -trimpath -o $laptopOut ./cmd/tunnel-laptop
+    & go build -trimpath -ldflags "-X main.version=$appVersion" -o $laptopOut ./cmd/tunnel-laptop
     if ($LASTEXITCODE -ne 0) { throw "Failed to build tunnel-laptop.exe" }
 
     Write-Host "[3/4] Building private relay-manager.exe (dist/admin only)..."
