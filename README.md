@@ -1,6 +1,6 @@
 # Onsite SSH Tunnel
 
-English | [简体中文](./README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md) | [User Guide](./docs/USER_GUIDE.md) | [用户操作手册](./docs/USER_GUIDE.zh-CN.md)
 
 A lightweight, encrypted, **bidirectional TCP/SSH tunnel** built for isolated networks where a laptop connects to a **Relay Server** over a direct link (or management interface) and needs two-way access to an internal **Target Host** — with **zero software installed on the Target Host**.
 

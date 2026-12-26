@@ -1,6 +1,6 @@
 # Onsite SSH Tunnel（双向加密 SSH 隧道）
 
-[English](./README.md) | 简体中文
+[English](./README.md) | 简体中文 | [用户操作手册](./docs/USER_GUIDE.zh-CN.md) | [User Guide](./docs/USER_GUIDE.md)
 
 一款轻量、安全的**双节点双向加密 TCP / SSH 隧道工具**：笔记本通过直连网口（或管理网口）连接**中转服务器（Relay Server）**，即可与内网中的**目标主机（Target Host）**建立双向通信通道，且**目标主机零部署、无需安装任何客户端**。
 
