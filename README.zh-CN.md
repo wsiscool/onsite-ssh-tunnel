@@ -1,84 +1,148 @@
-# Onsite SSH Tunneling（现场双向 SSH 隧道）
+# Onsite SSH Tunnel（双向加密 SSH 隧道）
 
 [English](./README.md) | 简体中文
 
-面向封闭无尘车间现场实施的双节点加密 TCP 隧道工具，包含以下组件：
+一款轻量、安全的**双节点双向加密 TCP / SSH 隧道工具**：笔记本通过直连网口（或管理网口）连接**中转服务器（Relay Server）**，即可与内网中的**目标主机（Target Host）**建立双向通信通道，且**目标主机零部署、无需安装任何客户端**。
 
-1. **`relay-server.exe`**（`dist/share/`，Go 单文件控制台程序）：运行在有信号区的**中转服务器 A**（同时接笔记本直连网线与产线内网）。
-2. **`onsite-ssh-tunnel`**（`dist/share/onsite-ssh-tunnel/`，纯 JS Orca IDE 插件，支持社区市场上架）+ **`tunnel-laptop.exe`**（`dist/share/tunnel-laptop.exe` / GitHub Releases）：运行在现场工程师的**笔记本**上。
-3. **`relay-manager.exe`**（`dist/admin/`，管理员私享）：基于 Ed25519 签名的只读盘点扫描工具，用于快速查看全车间在线的 `relay-server.exe`。
+## 核心功能
 
-无信号区的目标产线服务器（**服务器 B**）**零部署、零安装**，直接复用系统原生 Windows OpenSSH（`22`）与 MySQL 8（`3306`）。
+- **单条 TLS 1.3 链路承载双向转发**
+  - **SSH 正向转发（笔记本 → 目标主机）**：将目标主机上的 SSH / SFTP（`22`）、MySQL（`3306`）等白名单端口映射至笔记本本地回环端口（`127.0.0.1:2222`、`127.0.0.1:13306`）。
+  - **SSH 反向转发（目标主机 → 笔记本）**：在中转服务器内网网卡上开放入口端口（`2200`），目标主机无需装任何软件，直接执行 `ssh -p 2200 <laptop_user>@<relay_lan_ip>` 即可反向 SSH 登录到笔记本。
+- **目标主机零部署**：直接复用目标主机原生 OpenSSH 与现有数据库/服务。
+- **严格的网络与会话隔离**：
+  - 控制端口（`7443`）仅绑定所选直连网卡 IPv4，禁止 `0.0.0.0`。
+  - 反向入口端口（`2200`）仅绑定通往 `target_ip` 的内网出口网卡 IP（不暴露在笔记本直连网口），且只放行源 IP 等于当前 `target_ip` 的连接。
+  - 每次启动在内存中临时生成 TLS 1.3 证书与 4 位数字配对码（支持按 IP 限流 + 全局累计失败 20 次自动轮换配对码）。
+  - 单笔记本独占绑定、并发流配额与总带宽限速、无数据流时自动超时关闭。
+- **运行时热切换目标主机**：在中转服务器控制台输入 `target <ipv4>` 即可切换目标，自动清理旧连接并按需重绑 `2200` 网卡，无需重启或重新配对。
+- **Orca IDE 插件 + 独立引擎**：支持通过 Orca 社区插件 **Onsite SSH Tunnel**（中英双语界面）一键管理，也可命令行独立运行 `tunnel-laptop.exe`。
 
 ---
 
-## 构建与打包
+## 系统架构
 
-```powershell
-# 1. 生成管理员 Ed25519 密钥对（私钥仅本机保管，严禁提交 Git 或分享）
-go run ./cmd/relay-manager keygen --out C:\secure\admin-ed25519.key
-
-# 2. 注入管理员公钥构建分享包与管理包
-.\scripts\build.ps1 -AdminPublicKey "<BASE64_PUBLIC_KEY>"
-
-# 若不传 -AdminPublicKey 也可正常构建（会打印明确警告：discovery 默认禁用）
-.\scripts\build.ps1
+```text
++-----------------------+       TLS 1.3 + Yamux (TCP :7443)      +-----------------------+        内网网卡         +-----------------------+
+|        笔记本          | <====================================> |      中转服务器        | <---------------------> |       目标主机         |
+|                       |             (直连网卡)                  |   (relay-server.exe)  |       (零部署)          |                       |
+|  Orca 插件 /           |                                        |                       |                         |  原生 OpenSSH (:22)   |
+|  tunnel-laptop.exe    |  [正向转发: 笔记本 -> 目标主机]          |  仅放行端口白名单      |                         |  MySQL / 业务端口     |
+|  127.0.0.1:2222  -----+----------------------------------------+-----------------------+-----------------------> |  :22 / :3306          |
+|  127.0.0.1:13306 -----+----------------------------------------+-----------------------+-----------------------> |                       |
+|                       |                                        |                       |                         |                       |
+|  本机 OpenSSH (:22)   |  [反向转发: 目标主机 -> 笔记本]          |  入口端口 <:2200>      |   ssh -p 2200 user@IP   |  原生 ssh 客户端       |
+|  <--------------------+----------------------------------------+-----------------------+-------------------------+---                    |
++-----------------------+                                        +-----------------------+                         +-----------------------+
 ```
 
-构建产物：
-- `dist\share\relay-server.exe` + `dist\share\onsite-ssh-tunnel\` — 可直接分享给同事（构建脚本自动校验不含 `relay-manager` 或任何私钥）。
-- `dist\admin\relay-manager.exe` — 管理员私享盘点工具。
+### 组件说明
+
+| 组件 | 路径 | 职责 |
+| --- | --- | --- |
+| **`relay-server.exe`** | `dist/share/` & Releases | 运行在中转服务器上：终止 TLS 1.3 隧道、校验目标路由与源 IP 白名单、监听内网 `:2200` 反向入口。 |
+| **`onsite-ssh-tunnel`** | `orca-plugin/`（Orca 社区市场） | 纯 JS Orca IDE 插件：提供连接配置、状态监控、版本检测及 `tunnel-laptop.exe` 进程托管。 |
+| **`tunnel-laptop.exe`** | `dist/share/` & Releases | 后台 Go 隧道引擎：由 Orca 插件自动拉起，也可独立运行。 |
+| **`relay-manager.exe`** | `dist/admin/`（管理员私享） | 可选的 Ed25519 签名只读扫描器，用于盘点内网中在线的 `relay-server.exe`。 |
 
 ---
 
-## 使用说明
+## 使用指南
 
-### 1. 中转服务器 A（`relay-server.exe`）
-1. 在服务器 A 上双击运行 `relay-server.exe`。
-2. 选择或确认**连接笔记本的直连网卡** `control_bind`（禁止 `0.0.0.0`，且不可与访问服务器 B 所走网卡相同）。
-3. 每次启动必须确认**目标服务器 B 的 IPv4**（`target_ip`，回车可确认上次记录的值，不可跳过）。
-4. 记下本次启动临时生成的 4 位数字配对码（如 `4829`）以及在服务器 B 上执行的 `ssh -p 2200` 命令。
-5. 运行中切换目标服务器 B：直接在服务器 A 控制台输入 `target <新IPv4>`，无需重启或重新配对。
+### 1. 启动中转服务器（`relay-server.exe`）
 
-### 2. 服务器 A Windows 防火墙（手动放行）
-`relay-server.exe` **绝不自动修改 Windows 防火墙**，且入口端口 `2200` 仅绑定在通往目标机 B 的产线网卡 IP 上（不监听 `0.0.0.0`，笔记本直连网口不暴露 `2200`；执行 `target <新IP>` 跨网卡时自动重绑）。
+1. 在中转服务器上运行 `relay-server.exe`。
+2. 确认**目标主机 IPv4**（`target_ip`，每次启动必填；回车可复用上次值）。
+3. 选择**笔记本直连网卡**（`control_bind`，不可与通往 `target_ip` 的内网网卡相同）。
+4. 记下本次启动临时生成的 **4 位数字配对码**（如 `4829`）以及控制台打印的 `ssh -p 2200` 命令。
+5. 运行中常用控制台命令：
+   - `target <ipv4>` — 运行中切换目标主机（自动断开旧流、跨网卡时自动重绑 `2200`、通知笔记本更新）。
+   - `firewall` — 重新检测 Windows 防火墙规则。
+   - `status` — 查看当前在线状态、目标 IP、监听地址及当前配对码。
+   - `quit` — 正常退出（会通知笔记本立刻切回未连接状态）。
 
-> **重要提醒：遇到 Windows 防火墙弹窗请点「取消」，然后在控制台输入 `firewall` 检测！**
-> 首次启动 `relay-server.exe` 时若弹出 Windows Defender 防火墙提示框，请点**「取消」**（默认关闭比点「允许访问」放开全部端口更安全）。注意：点「取消」会自动生成程序级 `Block` 规则（`TCP/UDP Query User{...}`），由于 `Block` 优先于 `Allow`，会挡住隧道。处理弹窗后，请在 `relay-server.exe` 控制台输入 **`firewall`** 重新检测，按提示用 `Disable-NetFirewallRule` 禁用自动生成的 `Block`（或宽放行）规则，再执行下方的 `SSH-Tunnel-*` 放行命令。
+### 2. 配置中转服务器 Windows 防火墙
 
-请直接复制启动时控制台打印的命令，在**管理员 PowerShell** 中执行：
+`relay-server.exe` **绝不自动修改 Windows 防火墙**。
+
+> **重要提示**：首次启动若弹出 Windows Defender 防火墙提示框，请点**「取消」**（默认关闭比点「允许访问」放开全部端口更安全）。注意点击「取消」会自动生成程序级 `Block` 规则（`TCP/UDP Query User{...}`），且 `Block` 优先于 `Allow` 会挡住隧道。处理弹窗后，在 `relay-server.exe` 控制台输入 **`firewall`** 重新检测，按输出的 `Disable-NetFirewallRule` 命令禁用自动生成的 `Block`（或宽放行）规则，再在**管理员 PowerShell** 中执行下方精确放行命令：
 
 ```powershell
-# 添加放行规则（实际地址由 relay-server.exe 启动时自动填好）
+# 添加入站放行规则（实际地址由 relay-server.exe 启动时自动填好）
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <CONTROL_BIND_IP> -LocalPort 7443
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
-# 仅在 discovery 启用时添加：
+# 仅在启用 discovery 时需要：
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
-# 在服务器 A 执行 target <新IP> 后更新 2200 来源限制：
+# 执行 target <新IP> 切换目标后更新 2200 规则：
 Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <NEW_TARGET_IP>
 
-# 排查结束后删除规则：
+# 使用完毕后清理规则：
 Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-Discovery-7444'
 ```
 
-### 3. 笔记本（`onsite-ssh-tunnel` Orca 插件）
-1. 在 Orca IDE 社区插件市场安装 **Onsite SSH Tunnel**（或本地加载 `dist\share\onsite-ssh-tunnel\`）。
-2. 从 [GitHub Releases](https://github.com/wsiscool/onsite-ssh-tunnel/releases) 下载 `tunnel-laptop.exe`，放到 `%USERPROFILE%\.ssh-tunnel\bin\tunnel-laptop.exe`（或在插件设置中配置 `enginePath` 自定义路径）。
-3. 打开 **SSH Tunnel** 面板（右上角支持一键切换 **中文 / EN**），填写操作人姓名（存入插件设置，仅作显示）、服务器 A 直连地址（`<IP>:7443`）与配对码（存入 Orca `secrets:own`）。
-3. 点击 **连接** 后，本地自动映射端口：
-   - `127.0.0.1:2222` → 服务器 B `:22`（SFTP / SSH）
-   - `127.0.0.1:13306` → 服务器 B `:3306`（MySQL 8）
-4. 连接成功后，**请勿使用直连排查技能**，因为此时网线插在中转服务器 A 上，直连排查可能误查到服务器 A 的数据。
+### 3. 笔记本端连接（Orca 插件）
 
-### 4. 管理员只读盘点（`relay-manager.exe`）
+1. 在 Orca 社区插件市场安装 **Onsite SSH Tunnel**（或本地加载 `dist/share/onsite-ssh-tunnel/`）。
+2. 从 [GitHub Releases](https://github.com/wsiscool/onsite-ssh-tunnel/releases/latest) 下载 `tunnel-laptop.exe`，放入 `%USERPROFILE%\.ssh-tunnel\bin\tunnel-laptop.exe`（插件内置「下载引擎」「打开存放目录」按钮，并会自动校验引擎版本）。
+3. 打开 **SSH Tunnel** 面板，填写中转服务器直连地址（`<CONTROL_BIND_IP>:7443`）与 4 位数字配对码，点击**「连接隧道」**。
+
+### 4. 使用 SSH 正向与反向通道
+
+隧道连接成功后即可双向使用：
+
+- **SSH 正向通道（笔记本 → 目标主机）**：
+  ```powershell
+  # 从笔记本 SSH 登录目标主机
+  ssh -p 2222 <target_user>@127.0.0.1
+
+  # 从笔记本 SFTP 读写/传输目标主机文件
+  sftp -P 2222 <target_user>@127.0.0.1
+
+  # 从笔记本直连目标主机 MySQL
+  mysql -h 127.0.0.1 -P 13306 -u <db_user> -p
+  ```
+- **SSH 反向通道（目标主机 → 笔记本）**：
+  在目标主机上执行 `relay-server.exe` 打印的命令（需笔记本已开启本机 OpenSSH Server `22` 端口）：
+  ```powershell
+  ssh -p 2200 <laptop_user>@<RELAY_ENTRY_BIND_IP>
+  ```
+  仅来源 IP 等于当前 `target_ip` 的连接会被放行，其他主机访问 `2200` 会被立即拒绝。
+
+---
+
+## 可选：管理员只读盘点扫描（`relay-manager.exe`）
+
+通过 Ed25519 公私钥机制（公钥内嵌至 `relay-server.exe`，私钥仅管理员离线保管）只读扫描在线的中转服务器：
+
 ```powershell
-# 同网段 UDP 广播盘点
+# 同网段 UDP 广播扫描
 .\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key
 
-# 跨网段指定 IP 或限速 CIDR 扫描
+# 指定目标 IP 或限速 CIDR 网段扫描
 .\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key --targets 10.10.2.15,10.10.2.42
 .\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key --cidr 10.10.2.0/24 --rate 50
 ```
 
-> **时钟偏差提示**：`relay-server.exe` 对 Ed25519 探测包校验 ±5 分钟时间窗以防重放攻击。如果现场服务器系统时间偏差超过 5 分钟，`relay-manager.exe` 将无法扫到该服务器（服务器 A 仅在本地记录时钟偏差日志）。
+> **时钟偏差说明**：探测协议校验 ±5 分钟时间窗以防重放攻击。若目标中转机系统时钟与扫描机偏差超过 5 分钟，将不会响应探测（仅在中转机本地记录日志）。
+
+---
+
+## 从源码构建
+
+需要 Go 1.22+ 与 Node.js 20+。
+
+```powershell
+# 可选：生成管理员 Ed25519 密钥对
+go run ./cmd/relay-manager keygen --out C:\secure\admin-ed25519.key
+
+# 嵌入公钥构建
+.\scripts\build.ps1 -AdminPublicKey "<BASE64_PUBLIC_KEY>"
+
+# 或不启用 discovery 直接构建
+.\scripts\build.ps1
+```
+
+构建产物：
+- `dist/share/relay-server.exe`、`dist/share/tunnel-laptop.exe`、`dist/share/onsite-ssh-tunnel/`
+- `dist/admin/relay-manager.exe`
