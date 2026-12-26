@@ -43,7 +43,6 @@
 | **`relay-server.exe`** | `dist/share/` & Releases | 运行在中转服务器上：终止 TLS 1.3 隧道、校验目标路由与源 IP 白名单、监听内网 `:2200` 反向入口。 |
 | **`onsite-ssh-tunnel`** | `orca-plugin/`（Orca 社区市场） | 纯 JS Orca IDE 插件：提供连接配置、状态监控、版本检测及 `tunnel-laptop.exe` 进程托管。 |
 | **`tunnel-laptop.exe`** | `dist/share/` & Releases | 后台 Go 隧道引擎：由 Orca 插件自动拉起，也可独立运行。 |
-| **`relay-manager.exe`** | `dist/admin/`（管理员私享） | 可选的 Ed25519 签名只读扫描器，用于盘点内网中在线的 `relay-server.exe`。 |
 
 ---
 
@@ -74,14 +73,12 @@ New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -A
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
 # 仅在启用反向 RDP（rdp on / rdp_entry_port: 33890）时需要：
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-33890' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 33890
-# 仅在启用 discovery 时需要：
-New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
 # 执行 target <新IP> 切换目标后更新 2200 规则：
 Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <NEW_TARGET_IP>
 
 # 使用完毕后清理规则：
-Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-Discovery-7444'
+Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-RDP-33890'
 ```
 
 ### 3. 笔记本端连接（Orca 插件）
@@ -128,38 +125,13 @@ Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-
 
 ---
 
-## 可选：管理员只读盘点扫描（`relay-manager.exe`）
-
-通过 Ed25519 公私钥机制（公钥内嵌至 `relay-server.exe`，私钥仅管理员离线保管）只读扫描在线的中转服务器：
-
-```powershell
-# 同网段 UDP 广播扫描
-.\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key
-
-# 指定目标 IP 或限速 CIDR 网段扫描
-.\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key --targets 10.10.2.15,10.10.2.42
-.\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key --cidr 10.10.2.0/24 --rate 50
-```
-
-> **时钟偏差说明**：探测协议校验 ±5 分钟时间窗以防重放攻击。若目标中转机系统时钟与扫描机偏差超过 5 分钟，将不会响应探测（仅在中转机本地记录日志）。
-
----
-
 ## 从源码构建
 
 需要 Go 1.22+ 与 Node.js 20+。
 
 ```powershell
-# 可选：生成管理员 Ed25519 密钥对
-go run ./cmd/relay-manager keygen --out C:\secure\admin-ed25519.key
-
-# 嵌入公钥构建
-.\scripts\build.ps1 -AdminPublicKey "<BASE64_PUBLIC_KEY>"
-
-# 或不启用 discovery 直接构建
 .\scripts\build.ps1
 ```
 
 构建产物：
 - `dist/share/relay-server.exe`、`dist/share/tunnel-laptop.exe`、`dist/share/onsite-ssh-tunnel/`
-- `dist/admin/relay-manager.exe`

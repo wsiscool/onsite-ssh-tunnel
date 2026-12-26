@@ -43,7 +43,6 @@ A lightweight, encrypted, **bidirectional TCP/SSH tunnel** built for isolated ne
 | **`relay-server.exe`** | `dist/share/` & Releases | Runs on the Relay Server; terminates the TLS 1.3 tunnel, enforces target routing & source-IP checks, and manages the `:2200` reverse entry. |
 | **`onsite-ssh-tunnel`** | `orca-plugin/` (Orca Marketplace) | Pure-JS Orca IDE plugin for configuring, connecting, monitoring, and managing `tunnel-laptop.exe`. |
 | **`tunnel-laptop.exe`** | `dist/share/` & Releases | Background Go tunnel engine launched automatically by the Orca plugin (or run standalone via CLI). |
-| **`relay-manager.exe`** | `dist/admin/` (Admin only) | Optional Ed25519-authenticated read-only scanner for listing active `relay-server.exe` instances on the network. |
 
 ---
 
@@ -74,14 +73,12 @@ New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -A
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
 # Only when reverse RDP (`rdp on` / `rdp_entry_port: 33890`) is enabled:
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-33890' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 33890
-# Only when discovery is enabled:
-New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
 # Update port 2200 rule after running `target <new_ip>`:
 Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <NEW_TARGET_IP>
 
 # Remove rules when finished:
-Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-Discovery-7444'
+Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-RDP-33890'
 ```
 
 ### 3. Connect from the Laptop (Orca Plugin)
@@ -128,38 +125,13 @@ Once connected:
 
 ---
 
-## Optional: Read-Only Discovery Scanner (`relay-manager.exe`)
-
-Administrators can discover active `relay-server.exe` instances using an Ed25519 key pair (public key embedded into `relay-server.exe`; private key kept strictly offline):
-
-```powershell
-# Same-subnet UDP broadcast
-.\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key
-
-# Explicit targets or rate-limited CIDR scan
-.\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key --targets 10.10.2.15,10.10.2.42
-.\dist\admin\relay-manager.exe --key-file C:\secure\admin-ed25519.key --cidr 10.10.2.0/24 --rate 50
-```
-
-> **Clock Skew Note**: Discovery probes enforce a ±5-minute timestamp window to prevent replay attacks. Hosts whose system clock drifts beyond 5 minutes will not respond (logged locally on the Relay Server).
-
----
-
 ## Build from Source
 
 Requires Go 1.22+ and Node.js 20+.
 
 ```powershell
-# Optional: generate an Ed25519 key pair for discovery
-go run ./cmd/relay-manager keygen --out C:\secure\admin-ed25519.key
-
-# Build with discovery public key embedded
-.\scripts\build.ps1 -AdminPublicKey "<BASE64_PUBLIC_KEY>"
-
-# Or build without discovery
 .\scripts\build.ps1
 ```
 
 Build outputs:
 - `dist/share/relay-server.exe`, `dist/share/tunnel-laptop.exe`, `dist/share/onsite-ssh-tunnel/`
-- `dist/admin/relay-manager.exe`
