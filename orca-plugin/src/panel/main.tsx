@@ -3,6 +3,8 @@ import { useEffect, useState } from 'preact/hooks'
 import { getMessages, resolveLocale, type LanguageSetting } from '../shared/i18n.ts'
 import type { TunnelSnapshot } from '../shared/types.ts'
 
+const ENGINE_RELEASE_URL = 'https://github.com/wsiscool/onsite-ssh-tunnel/releases/latest'
+
 const INITIAL: TunnelSnapshot = {
   status: 'offline',
   targetIp: '',
@@ -10,6 +12,9 @@ const INITIAL: TunnelSnapshot = {
   operator: '',
   language: 'auto',
   hasSavedPairingCode: false,
+  engineReady: true,
+  enginePath: '',
+  engineDir: '',
   forwards: [
     { local_port: 2222, target_port: 22 },
     { local_port: 13306, target_port: 3306 }
@@ -101,6 +106,36 @@ function App() {
     }
   }
 
+  function onOpenDownload() {
+    const host = (orca as unknown as { shell?: { openExternal?: (url: string) => Promise<unknown> } }).shell
+    if (host?.openExternal) {
+      void host.openExternal(ENGINE_RELEASE_URL)
+      return
+    }
+    window.open(ENGINE_RELEASE_URL, '_blank', 'noopener,noreferrer')
+  }
+
+  async function onOpenEngineDir() {
+    try {
+      const res = await orca.plugin.request('tunnel.openEngineDir')
+      if (!res.ok && res.error) {
+        setSnap((prev) => ({ ...prev, errorMessage: res.error ?? '' }))
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setSnap((prev) => ({ ...prev, errorMessage: msg }))
+    }
+  }
+
+  async function onRecheckEngine() {
+    try {
+      const next = await orca.plugin.request('tunnel.checkEngine')
+      setSnap(next)
+    } catch {
+      // ignore
+    }
+  }
+
   function onCopyEndpoint(port: number) {
     const text = `127.0.0.1:${port}`
     if (navigator.clipboard?.writeText) {
@@ -150,6 +185,32 @@ function App() {
       </header>
 
       <main class="content">
+        {!snap.engineReady && (
+          <section class="card engine-card" role="alert">
+            <div class="engine-head">
+              <svg class="alert-icon engine-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" x2="12" y1="15" y2="3" />
+              </svg>
+              <span class="engine-title">{m.engineMissingTitle}</span>
+            </div>
+            <p class="engine-desc">{m.engineMissingBody}</p>
+            {snap.engineDir && <code class="engine-path">{snap.engineDir}</code>}
+            <div class="engine-actions">
+              <button class="btn-sm btn-sm-primary" type="button" onClick={onOpenDownload}>
+                {m.engineDownloadBtn}
+              </button>
+              <button class="btn-sm" type="button" onClick={onOpenEngineDir}>
+                {m.engineOpenDirBtn}
+              </button>
+              <button class="btn-sm" type="button" onClick={onRecheckEngine}>
+                {m.engineRecheckBtn}
+              </button>
+            </div>
+          </section>
+        )}
+
         {isOnline && (
           <div class="alert alert-warning" role="alert">
             <svg class="alert-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -212,6 +273,11 @@ function App() {
         <section class="card">
           <div class="card-head">
             <span class="section-title">{m.connectionSectionTitle}</span>
+            {snap.engineReady && (
+              <button class="link-btn" type="button" onClick={onOpenEngineDir}>
+                {m.engineReadyBadge} · {m.engineOpenDirBtn}
+              </button>
+            )}
           </div>
 
           <div class="form-group">
@@ -273,7 +339,7 @@ function App() {
 
           <div class="actions">
             {!isActive ? (
-              <button class="btn btn-primary" type="button" disabled={busy} onClick={onConnect}>
+              <button class="btn btn-primary" type="button" disabled={busy || !snap.engineReady} onClick={onConnect}>
                 {busy ? m.connectingBtn : m.connectBtn}
               </button>
             ) : (

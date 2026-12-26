@@ -63,6 +63,12 @@ export interface Messages {
   activityLogTitle: string
   idleLog: string
   langToggleLabel: string
+  engineMissingTitle: string
+  engineMissingBody: string
+  engineDownloadBtn: string
+  engineOpenDirBtn: string
+  engineRecheckBtn: string
+  engineReadyBadge: string
   statusNotifyOnline: (targetIp: string, ports: string) => string
   statusNotifyError: (status: string, err: string) => string
   statusNotifyBasic: (status: string) => string
@@ -121,6 +127,13 @@ const EN: Messages = {
   activityLogTitle: 'Activity Log',
   idleLog: 'No recent events.',
   langToggleLabel: '中文',
+  engineMissingTitle: 'Background Engine Not Found (tunnel-laptop.exe)',
+  engineMissingBody:
+    'Download tunnel-laptop.exe and place it into the folder below. Do NOT double-click or run it manually — Orca will start it automatically.',
+  engineDownloadBtn: 'Download Engine',
+  engineOpenDirBtn: 'Open Engine Folder',
+  engineRecheckBtn: 'Re-check',
+  engineReadyBadge: 'Engine Ready',
   statusNotifyOnline: (ip, ports) => `Online | Target: ${ip} | Ports: ${ports}`,
   statusNotifyError: (st, err) => `${st.toUpperCase()} | ${err}`,
   statusNotifyBasic: (st) => `Status: ${st.toUpperCase()}`
@@ -177,6 +190,13 @@ const ZH: Messages = {
   activityLogTitle: '活动日志',
   idleLog: '暂无日志。',
   langToggleLabel: 'EN',
+  engineMissingTitle: '未检测到后台隧道引擎（tunnel-laptop.exe）',
+  engineMissingBody:
+    '请下载 tunnel-laptop.exe 后直接放入下方目录，无需手动双击运行——点击「连接隧道」时插件会自动在后台启动它。',
+  engineDownloadBtn: '下载引擎',
+  engineOpenDirBtn: '打开存放目录',
+  engineRecheckBtn: '重新检测',
+  engineReadyBadge: '引擎已就绪',
   statusNotifyOnline: (ip, ports) => `在线 | 目标: ${ip} | 端口: ${ports}`,
   statusNotifyError: (st, err) => `${st.toUpperCase()} | ${err}`,
   statusNotifyBasic: (st) => `状态: ${st.toUpperCase()}`

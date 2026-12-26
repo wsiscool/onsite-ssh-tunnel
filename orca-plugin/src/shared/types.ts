@@ -14,6 +14,9 @@ export type TunnelSnapshot = {
   operator: string
   language: LanguageSetting
   hasSavedPairingCode: boolean
+  engineReady: boolean
+  enginePath: string
+  engineDir: string
   forwards: PortForward[]
   errorCode: string
   errorMessage: string
@@ -59,6 +62,12 @@ declare module 'orca' {
     'tunnel.setLanguage': {
       input: SetLanguageInput
       output: TunnelSnapshot
+    }
+    'tunnel.checkEngine': {
+      output: TunnelSnapshot
+    }
+    'tunnel.openEngineDir': {
+      output: { ok: boolean; dir: string; error?: string }
     }
   }
 

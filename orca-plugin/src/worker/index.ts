@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -27,6 +28,9 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     operator: '',
     language: 'auto',
     hasSavedPairingCode: false,
+    engineReady: false,
+    enginePath: '',
+    engineDir: '',
     forwards: [...DEFAULT_FORWARDS],
     errorCode: '',
     errorMessage: '',
@@ -151,14 +155,22 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     return defaultUserBin
   }
 
+  function refreshEngineStatus() {
+    const resolved = resolveEnginePath(configuredEnginePath)
+    snapshot.enginePath = resolved
+    snapshot.engineDir = path.dirname(resolved)
+    snapshot.engineReady = opts.engineFactory ? true : fs.existsSync(resolved)
+  }
+
   let configuredEnginePath = ''
   let engine: TunnelEngine | null = null
 
   function getOrCreateEngine(): TunnelEngine {
     if (engine) return engine
+    refreshEngineStatus()
     engine = opts.engineFactory
       ? opts.engineFactory(handleEngineEvent)
-      : new TunnelEngineManager(resolveEnginePath(configuredEnginePath), handleEngineEvent, opts.shutdownTimeoutMs ?? 3000)
+      : new TunnelEngineManager(snapshot.enginePath, handleEngineEvent, opts.shutdownTimeoutMs ?? 3000)
     return engine
   }
 
@@ -175,6 +187,7 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     configuredEnginePath = ep.trim()
     snapshot.language = normalizeLanguageSetting(settings.language)
     snapshot.hasSavedPairingCode = Boolean(savedSecret && savedSecret.trim())
+    refreshEngineStatus()
     void syncStatusBar()
   }
 
@@ -183,7 +196,39 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
   const disposables: Disposable[] = [
     api.panels.handle('tunnel.getState', async () => {
       await initPromise
+      refreshEngineStatus()
       return { ...snapshot }
+    }),
+
+    api.panels.handle('tunnel.checkEngine', async () => {
+      await initPromise
+      const settings = await api.settings.get()
+      configuredEnginePath = typeof settings.enginePath === 'string' ? settings.enginePath.trim() : ''
+      refreshEngineStatus()
+      broadcastSnapshot()
+      return { ...snapshot }
+    }),
+
+    api.panels.handle('tunnel.openEngineDir', async () => {
+      await initPromise
+      refreshEngineStatus()
+      const targetDir = snapshot.engineDir || path.dirname(defaultUserBin)
+      try {
+        fs.mkdirSync(targetDir, { recursive: true })
+        if (process.platform === 'win32') {
+          const child = spawn('explorer.exe', [targetDir], { detached: true, stdio: 'ignore' })
+          child.unref()
+        } else if (process.platform === 'darwin') {
+          const child = spawn('open', [targetDir], { detached: true, stdio: 'ignore' })
+          child.unref()
+        } else {
+          const child = spawn('xdg-open', [targetDir], { detached: true, stdio: 'ignore' })
+          child.unref()
+        }
+        return { ok: true, dir: targetDir }
+      } catch (err: unknown) {
+        return { ok: false, dir: targetDir, error: err instanceof Error ? err.message : String(err) }
+      }
     }),
 
     api.panels.handle('tunnel.setLanguage', async (input: SetLanguageInput) => {

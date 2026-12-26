@@ -207,6 +207,9 @@ test('missing engine exe reports offline with clear error and does not crash wor
   assert.equal(snap.status, 'offline')
   assert.equal(snap.errorCode, 'engine_spawn_error')
   assert.ok(snap.errorMessage.includes('not found') || snap.errorMessage.includes('Failed to start'))
+  const checked = await panelHandlers.get('tunnel.checkEngine')()
+  assert.equal(checked.engineReady, false)
+  assert.ok(checked.engineDir.endsWith('bin'))
   await ctrl.dispose()
 })
 

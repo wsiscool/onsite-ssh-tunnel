@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "onsite-ssh-tunnel",
   "name": "Onsite SSH Tunnel",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Field laptop client for onsite bidirectional SSH/SFTP/MySQL tunneling through a relay server.",
   "author": {
     "name": "wsiscool",
