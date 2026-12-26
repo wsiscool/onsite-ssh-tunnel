@@ -29,6 +29,10 @@ try {
     $manifest = Get-Content (Join-Path $repoRoot "orca-plugin\orca-plugin.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     $appVersion = [string]$manifest.version
 
+    if ([string]::IsNullOrWhiteSpace($AdminPublicKey) -and -not [string]::IsNullOrWhiteSpace($env:SSH_TUNNEL_ADMIN_PUBKEY)) {
+        $AdminPublicKey = $env:SSH_TUNNEL_ADMIN_PUBKEY.Trim()
+    }
+
     Write-Host "[1/4] Building relay-server.exe (v$appVersion)..."
     $relayOut = Join-Path $distShare "relay-server.exe"
     if ([string]::IsNullOrWhiteSpace($AdminPublicKey)) {
