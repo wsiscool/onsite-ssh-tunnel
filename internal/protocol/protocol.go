@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,8 +34,6 @@ const (
 	CtrlTypeTargetChanged = "target_changed"
 	CtrlTypeDisconnect    = "disconnect"
 )
-
-var base32NoPad = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // GenerateEphemeralCert creates a fresh in-memory ECDSA P-256 self-signed TLS certificate
 // and returns the certificate along with its SHA-256 fingerprint.
@@ -74,13 +71,13 @@ func GenerateEphemeralCert() (tls.Certificate, [32]byte, error) {
 	return tlsCert, sum, nil
 }
 
-// GenerateRandomToken returns an 8-character base32 random token (40 bits of entropy).
+// GenerateRandomToken returns a 4-digit numeric pairing code (0000-9999).
 func GenerateRandomToken() (string, error) {
-	var raw [5]byte
-	if _, err := io.ReadFull(rand.Reader, raw[:]); err != nil {
-		return "", fmt.Errorf("generate token: %w", err)
+	n, err := rand.Int(rand.Reader, big.NewInt(10000))
+	if err != nil {
+		return "", fmt.Errorf("generate pairing code: %w", err)
 	}
-	return base32NoPad.EncodeToString(raw[:]), nil
+	return fmt.Sprintf("%04d", n.Int64()), nil
 }
 
 // GenerateResumeCredential returns a 32-byte random hex-encoded resume credential.
@@ -92,45 +89,27 @@ func GenerateResumeCredential() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// FormatPairingCode encodes an 8-char base32 token and the first 80 bits (10 bytes -> 16 base32 chars)
-// of a SHA-256 cert fingerprint into WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX.
-func FormatPairingCode(token string, certSHA256 [32]byte) (string, error) {
-	token = strings.ToUpper(strings.TrimSpace(token))
-	if len(token) != 8 {
-		return "", fmt.Errorf("token must be 8 base32 chars, got %d", len(token))
+// FormatPairingCode validates and returns the 4-digit numeric pairing code.
+func FormatPairingCode(token string, _ [32]byte) (string, error) {
+	code, _, err := ParsePairingCode(token)
+	if err != nil {
+		return "", err
 	}
-	if _, err := base32NoPad.DecodeString(token); err != nil {
-		return "", fmt.Errorf("token is not valid base32: %w", err)
-	}
-	fpPart := base32NoPad.EncodeToString(certSHA256[:10]) // 10 bytes = 80 bits = 16 base32 chars
-	combined := token + fpPart                            // 24 chars
-	var groups [6]string
-	for i := 0; i < 6; i++ {
-		groups[i] = combined[i*4 : (i+1)*4]
-	}
-	return "WD-" + strings.Join(groups[:], "-"), nil
+	return code, nil
 }
 
-// ParsePairingCode parses WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX into its 8-char base32 token
-// and 10-byte (80-bit) expected certificate SHA-256 prefix.
+// ParsePairingCode validates a 4-digit numeric pairing code (0000-9999).
 func ParsePairingCode(code string) (string, []byte, error) {
-	clean := strings.ToUpper(strings.TrimSpace(code))
-	if !strings.HasPrefix(clean, "WD-") {
-		return "", nil, errors.New("pairing code must start with WD-")
+	clean := strings.TrimSpace(code)
+	if len(clean) != 4 {
+		return "", nil, fmt.Errorf("pairing code must be 4 digits (e.g. 4829), got %d characters", len(clean))
 	}
-	body := strings.ReplaceAll(strings.TrimPrefix(clean, "WD-"), "-", "")
-	if len(body) != 24 {
-		return "", nil, fmt.Errorf("pairing code must contain 24 base32 characters after WD-, got %d", len(body))
+	for i := 0; i < 4; i++ {
+		if clean[i] < '0' || clean[i] > '9' {
+			return "", nil, errors.New("pairing code must contain only 4 digits (0-9)")
+		}
 	}
-	token := body[:8]
-	if _, err := base32NoPad.DecodeString(token); err != nil {
-		return "", nil, fmt.Errorf("invalid base32 token in pairing code: %w", err)
-	}
-	fpBytes, err := base32NoPad.DecodeString(body[8:])
-	if err != nil || len(fpBytes) != 10 {
-		return "", nil, errors.New("invalid base32 fingerprint in pairing code")
-	}
-	return token, fpBytes, nil
+	return clean, nil, nil
 }
 
 // VerifyCertFingerprint checks whether the first 80 bits of SHA-256(certDER) match expectedFP80.

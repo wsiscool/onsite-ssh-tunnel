@@ -37,7 +37,7 @@ Outputs:
 1. Double-click `relay-server.exe` on Server A.
 2. Confirm the **direct-link (laptop-facing)** `control_bind` IPv4 (never `0.0.0.0`, and must not be the same NIC that routes to `target_ip`).
 3. Confirm **`target_ip`** (Server B IPv4) on every launch (press Enter to confirm the previous value).
-4. Note the freshly generated ephemeral pairing code (`WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`) and the Server B `ssh -p 2200` command.
+4. Note the freshly generated ephemeral 4-digit pairing code (e.g. `4829`) and the Server B `ssh -p 2200` command.
 5. Switch target at runtime without re-pairing via `target <new_ipv4>` in Server A's console.
 
 ### 2. Windows Firewall on Server A (Manual Admin Rules)

@@ -149,19 +149,19 @@ func runStandalone(cfgPath, statePath string) {
 	}
 
 	reader := bufio.NewScanner(os.Stdin)
-	fmt.Println("=== SSH-Tunnel Laptop Client (Standalone) ===")
-	fmt.Println("Tip: If you use the Orca plugin, close this window and place tunnel-laptop.exe into")
-	fmt.Printf("     %%USERPROFILE%%\\.ssh-tunnel\\bin\\ — do NOT run it manually.\n")
+	fmt.Println("=== 现场 SSH 隧道笔记本客户端（独立模式） / Onsite SSH Tunnel Laptop Client (Standalone) ===")
+	fmt.Println("提示 / Tip: 如果你使用 Orca 插件，请关闭此窗口，将 tunnel-laptop.exe 放入以下目录，无需手动运行：")
+	fmt.Printf("            %%USERPROFILE%%\\.ssh-tunnel\\bin\\ — do NOT run manually when using the Orca plugin.\n")
 	fmt.Println()
 
 	if strings.TrimSpace(cfg.RelayAddress) == "" {
-		fmt.Print("Enter Server A direct-link address (e.g. 192.168.5.107:7443): ")
+		fmt.Print("请输入中转服务器直连地址 / Enter relay server direct-link address (e.g. 192.168.5.107:7443): ")
 		if !reader.Scan() {
 			return
 		}
 		cfg.RelayAddress = strings.TrimSpace(reader.Text())
 	} else {
-		fmt.Printf("Server A direct-link address [%s] (Enter to keep): ", cfg.RelayAddress)
+		fmt.Printf("中转服务器直连地址 / Relay server address [%s]（回车保持 / Enter to keep）: ", cfg.RelayAddress)
 		if reader.Scan() {
 			if v := strings.TrimSpace(reader.Text()); v != "" {
 				cfg.RelayAddress = v
@@ -173,7 +173,7 @@ func runStandalone(cfgPath, statePath string) {
 	}
 
 	if strings.TrimSpace(cfg.Operator) == "" {
-		fmt.Print("Enter operator name (optional, saved in config.yaml): ")
+		fmt.Print("请输入操作人姓名（选填） / Enter operator name (optional, saved in config.yaml): ")
 		if reader.Scan() {
 			cfg.Operator = strings.TrimSpace(reader.Text())
 		}
@@ -181,7 +181,7 @@ func runStandalone(cfgPath, statePath string) {
 	// Persist only non-secret settings (NEVER pairing code).
 	_ = config.SaveLaptopConfig(cfgPath, cfg)
 
-	fmt.Print("Enter ephemeral pairing code (WD-XXXX-...): ")
+	fmt.Print("请输入 4 位数字配对码 / Enter 4-digit pairing code (e.g. 4829): ")
 	if !reader.Scan() {
 		return
 	}
@@ -198,28 +198,28 @@ func runStandalone(cfgPath, statePath string) {
 			switch ev.Type {
 			case "state":
 				if ev.Error != "" {
-					log.Printf("[laptop] status=%s code=%s err=%s", ev.Status, ev.Code, ev.Error)
+					log.Printf("[laptop] 状态/status=%s code=%s 错误/err=%s", ev.Status, ev.Code, ev.Error)
 				} else {
-					log.Printf("[laptop] status=%s target_ip=%s (read-only; switch on Server A)", ev.Status, ev.TargetIP)
+					log.Printf("[laptop] 状态/status=%s 当前目标/target_ip=%s（只读，在中转服务器切换）", ev.Status, ev.TargetIP)
 				}
 			case "target_changed":
-				log.Printf("[laptop] target changed by Server A -> %s", ev.TargetIP)
+				log.Printf("[laptop] 中转服务器已切换目标 / Target changed -> %s", ev.TargetIP)
 			}
 		},
 	})
 	if err != nil {
-		log.Fatalf("Invalid settings: %v", err)
+		log.Fatalf("配置无效 / Invalid settings: %v", err)
 	}
 	if err := client.Start(); err != nil {
-		log.Fatalf("Failed to start laptop client: %v", err)
+		log.Fatalf("启动失败 / Failed to start laptop client: %v", err)
 	}
 	defer client.Stop()
 
-	fmt.Println("Mapped local loopback ports:")
+	fmt.Println("本地映射端口 / Mapped local loopback ports:")
 	for _, f := range cfg.Forwards {
-		fmt.Printf("  127.0.0.1:%d -> Server B:%d\n", f.LocalPort, f.TargetPort)
+		fmt.Printf("  127.0.0.1:%d -> 目标服务器 / Target:%d\n", f.LocalPort, f.TargetPort)
 	}
-	fmt.Println("Commands: status | help | quit  (target_ip is read-only; switch on Server A)")
+	fmt.Println("命令 / Commands: status | help | quit（目标 IP 为只读，请在服务端控制台切换）")
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -232,20 +232,20 @@ func runStandalone(cfgPath, statePath string) {
 			case "":
 			case "status":
 				st, target, relayIP := client.Status()
-				fmt.Printf("status=%s target_ip=%s relay_ip=%s\n", st, target, relayIP)
+				fmt.Printf("状态/status=%s 目标/target_ip=%s 中转/relay_ip=%s\n", st, target, relayIP)
 			case "help":
-				fmt.Println("Commands: status | help | quit")
+				fmt.Println("命令 / Commands: status | help | quit")
 			case "quit", "exit":
 				return
 			default:
-				fmt.Println("Unknown command. Type 'help'.")
+				fmt.Println("未知命令 / Unknown command. 输入 'help' 查看帮助。")
 			}
 		}
 	}()
 
 	select {
 	case <-sigCh:
-		log.Println("Shutting down on signal...")
+		log.Println("收到退出信号，正在关闭 / Shutting down on signal...")
 	case <-doneCh:
 	}
 }

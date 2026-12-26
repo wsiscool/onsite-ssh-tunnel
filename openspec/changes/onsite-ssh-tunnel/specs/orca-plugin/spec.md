@@ -22,7 +22,7 @@ The Orca plugin SHALL contribute a status bar indicator showing connection state
 
 #### Scenario: Connected panel displays warning against direct troubleshooting skill
 - **WHEN** the Orca plugin tunnel enters the connected (`online`) state
-- **THEN** the panel prominently displays: "当前网线连接的是中转服务器 A，请勿使用直连排查技能，否则可能查到 A 的数据"
+- **THEN** the panel prominently displays: "当前网线连接的是中转服务器，请勿使用直连排查技能，否则可能查到中转服务器的数据" (and its English equivalent in English locale)
 
 #### Scenario: Operator name is saved in plugin settings and sent on connect
 - **WHEN** the engineer enters an operator name in the Orca panel and connects

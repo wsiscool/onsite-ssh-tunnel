@@ -79,12 +79,18 @@ func main() {
 		fatalInteractive("Invalid idle_timeout: %v", err)
 	}
 
-	// Collect LAN IPs (interfaces other than control_bind).
+	// Collect physical LAN IPs (excluding control_bind and virtual/TUN interfaces),
+	// placing the interface that routes to targetIP first.
+	routeSrcIP, _ := winconsole.RouteSourceIPv4(targetIP)
 	var lanIPs []string
+	if routeSrcIP != "" && routeSrcIP != controlIface.IP {
+		lanIPs = append(lanIPs, routeSrcIP)
+	}
 	for _, iface := range ifaces {
-		if iface.IP != controlIface.IP {
-			lanIPs = append(lanIPs, iface.IP)
+		if iface.IP == controlIface.IP || iface.IP == routeSrcIP || config.IsVirtualInterface(iface.Name) {
+			continue
 		}
+		lanIPs = append(lanIPs, iface.IP)
 	}
 	if len(lanIPs) == 0 {
 		lanIPs = []string{controlIface.IP}

@@ -224,9 +224,12 @@ func (c *LaptopClient) connectLoop() {
 func (c *LaptopClient) runOnce() error {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}
 	tlsCfg := &tls.Config{
-		InsecureSkipVerify: true, // Verified via VerifyConnection against 80-bit fingerprint in pairing code
+		InsecureSkipVerify: true, // Ephemeral self-signed cert over direct Ethernet link; verified via 4-digit pairing code (and optional fp80 if provided)
 		MinVersion:         tls.VersionTLS13,
 		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(c.fp80) == 0 {
+				return nil
+			}
 			if len(cs.PeerCertificates) == 0 {
 				return ErrFingerprintMismatch
 			}

@@ -37,7 +37,7 @@ go run ./cmd/relay-manager keygen --out C:\secure\admin-ed25519.key
 1. 在服务器 A 上双击运行 `relay-server.exe`。
 2. 选择或确认**连接笔记本的直连网卡** `control_bind`（禁止 `0.0.0.0`，且不可与访问服务器 B 所走网卡相同）。
 3. 每次启动必须确认**目标服务器 B 的 IPv4**（`target_ip`，回车可确认上次记录的值，不可跳过）。
-4. 记下本次启动临时生成的配对码（`WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`）以及在服务器 B 上执行的 `ssh -p 2200` 命令。
+4. 记下本次启动临时生成的 4 位数字配对码（如 `4829`）以及在服务器 B 上执行的 `ssh -p 2200` 命令。
 5. 运行中切换目标服务器 B：直接在服务器 A 控制台输入 `target <新IPv4>`，无需重启或重新配对。
 
 ### 2. 服务器 A Windows 防火墙（手动放行）

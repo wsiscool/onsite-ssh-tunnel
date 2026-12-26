@@ -98,7 +98,7 @@ test('i18n supports English and Simplified Chinese including direct-skill warnin
 })
 
 test('worker handles connect success, connect failure, fingerprint_mismatch, already_bound, and keeps pairing code secret', async () => {
-  const secretCode = 'WD-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF'
+  const secretCode = '4829'
   const { api, panelHandlers, commandHandlers, hostCalls } = createMockApi()
   let emitEvent = null
   const ctrl = createWorkerController(api, {
@@ -198,7 +198,7 @@ test('missing engine exe reports offline with clear error and does not crash wor
 
   await panelHandlers.get('tunnel.connect')({
     relayAddress: '192.168.5.107:7443',
-    pairingCode: 'WD-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF',
+    pairingCode: '4829',
     operator: 'alice'
   })
 

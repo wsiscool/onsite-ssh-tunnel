@@ -6,12 +6,12 @@ Defines multi-operator isolation, ephemeral cryptographic pairing, session exclu
 
 ## ADDED Requirements
 
-### Requirement: Ephemeral TLS certificate and composite pairing code
-On every launch, `relay-server.exe` SHALL generate a fresh in-memory TLS certificate and random pairing token, never saving them to disk. The pairing code SHALL use format `WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`, combining an 8-character base32 random token with 16 base32 characters encoding the first 80 bits of the certificate's SHA-256 fingerprint. `tunnel-laptop.exe` SHALL verify the certificate fingerprint before sending the token.
+### Requirement: Ephemeral TLS certificate and 4-digit numeric pairing code
+On every launch, `relay-server.exe` SHALL generate a fresh in-memory TLS 1.3 certificate and a random 4-digit numeric pairing code (`0000`–`9999`), never saving them to disk. Control-channel authentication SHALL occur over the encrypted TLS link with per-source rate limiting (`5` failures in `1 minute` -> `1 minute` block).
 
-#### Scenario: Valid pairing code verifies fingerprint before authentication
-- **WHEN** `tunnel-laptop.exe` connects to `relay-server.exe` with the displayed `WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX` pairing code
-- **THEN** it checks the server's TLS certificate SHA-256 prefix against the 80-bit fingerprint in the pairing code and sends the 8-character token only after the fingerprint matches
+#### Scenario: Valid 4-digit pairing code authenticates over TLS
+- **WHEN** `tunnel-laptop.exe` connects to `relay-server.exe` over TLS 1.3 with the displayed 4-digit pairing code
+- **THEN** `relay-server.exe` verifies the code in constant time and establishes the control session
 
 #### Scenario: Invalid token rejected and source rate-limited after 5 failures
 - **WHEN** the same source IP fails token authentication `5` times within `1 minute`

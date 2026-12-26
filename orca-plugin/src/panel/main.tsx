@@ -27,9 +27,9 @@ const INITIAL: TunnelSnapshot = {
 function App() {
   const [snap, setSnap] = useState<TunnelSnapshot>(INITIAL)
   const [relayAddress, setRelayAddress] = useState('')
-  const [operator, setOperator] = useState('')
   const [pairingCode, setPairingCode] = useState('')
   const [showCode, setShowCode] = useState(false)
+  const [showLogs, setShowLogs] = useState(false)
   const [busy, setBusy] = useState(false)
   const [copiedPort, setCopiedPort] = useState<number | null>(null)
 
@@ -45,7 +45,6 @@ function App() {
         if (!mounted) return
         setSnap(state)
         setRelayAddress(state.relayAddress || '')
-        setOperator(state.operator || '')
       })
       .catch((err: unknown) => {
         if (!mounted) return
@@ -55,7 +54,7 @@ function App() {
     const sub = orca.plugin.on('tunnel.snapshot', (payload) => {
       const next = payload as TunnelSnapshot
       setSnap(next)
-      if (next.errorCode === 'fingerprint_mismatch') {
+      if (next.errorCode === 'fingerprint_mismatch' || next.errorCode === 'invalid_token') {
         setPairingCode('')
       }
     })
@@ -80,8 +79,8 @@ function App() {
     try {
       const trimmedCode = pairingCode.trim()
       const payload = trimmedCode
-        ? { relayAddress, pairingCode: trimmedCode, operator }
-        : { relayAddress, operator }
+        ? { relayAddress, pairingCode: trimmedCode, operator: snap.operator }
+        : { relayAddress, operator: snap.operator }
       const next = await orca.plugin.request('tunnel.connect', payload)
       setSnap(next)
       setPairingCode('')
@@ -161,17 +160,14 @@ function App() {
       <header class="topbar">
         <div class="brand">
           <div class={`brand-icon brand-icon-${snap.status}`} aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 22v-5" />
               <path d="M9 8V2" />
               <path d="M15 8V2" />
               <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
             </svg>
           </div>
-          <div class="brand-text">
-            <h1>{m.appTitle}</h1>
-            <span class="brand-sub">{m.appSubtitle}</span>
-          </div>
+          <h1>{m.appTitle}</h1>
         </div>
         <div class="topbar-actions">
           <button class="lang-btn" type="button" onClick={onToggleLanguage}>
@@ -188,11 +184,6 @@ function App() {
         {!snap.engineReady && (
           <section class="card engine-card" role="alert">
             <div class="engine-head">
-              <svg class="alert-icon engine-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" x2="12" y1="15" y2="3" />
-              </svg>
               <span class="engine-title">{m.engineMissingTitle}</span>
             </div>
             <p class="engine-desc">{m.engineMissingBody}</p>
@@ -213,150 +204,112 @@ function App() {
 
         {isOnline && (
           <div class="alert alert-warning" role="alert">
-            <svg class="alert-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-              <path d="M12 9v4" />
-              <path d="M12 17h.01" />
-            </svg>
             <span>{m.directSkillWarning}</span>
           </div>
         )}
 
         {snap.errorMessage && (
           <div class="alert alert-danger" role="alert">
-            <svg class="alert-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10" />
-              <path d="m15 9-6 6" />
-              <path d="m9 9 6 6" />
-            </svg>
             <span>
               {snap.errorCode === 'fingerprint_mismatch' ? m.fingerprintMismatchError : snap.errorMessage}
             </span>
           </div>
         )}
 
-        <section class="card target-card">
-          <div class="card-head">
-            <span class="section-title">{m.activeTargetTitle}</span>
-            <span class="section-hint">{m.activeTargetHint}</span>
-          </div>
-          <div class={`target-display ${snap.targetIp ? 'target-active' : 'target-empty'}`}>
-            <span class={`status-dot status-dot-${snap.status}`} />
-            <span class="target-ip">{snap.targetIp || m.notConnected}</span>
-          </div>
-
-          <div class="divider" />
-
-          <div class="card-head">
-            <span class="section-title">{m.mappedEndpointsTitle}</span>
-          </div>
-          <div class="endpoint-list">
-            {snap.forwards.map((f) => (
-              <div class="endpoint-row" key={f.local_port}>
-                <div class="endpoint-main">
-                  <span class="endpoint-tag">{m.targetPortLabel(f.target_port)}</span>
-                  <code class="endpoint-addr">127.0.0.1:{f.local_port}</code>
-                  <span class="endpoint-arrow">→ :{f.target_port}</span>
-                </div>
-                <button
-                  class={`copy-btn ${copiedPort === f.local_port ? 'copy-btn-done' : ''}`}
-                  type="button"
-                  onClick={() => onCopyEndpoint(f.local_port)}
-                >
-                  {copiedPort === f.local_port ? m.copiedBtn : m.copyBtn}
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <span class="section-title">{m.connectionSectionTitle}</span>
-            {snap.engineReady && (
-              <button class="link-btn" type="button" onClick={onOpenEngineDir}>
-                {m.engineReadyBadge} · {m.engineOpenDirBtn}
-              </button>
-            )}
-          </div>
-
-          <div class="form-group">
-            <label class="field-label" for="relay-addr">
-              <span>{m.relayAddrLabel}</span>
-            </label>
-            <input
-              id="relay-addr"
-              class="input input-mono"
-              type="text"
-              value={relayAddress}
-              disabled={isActive}
-              placeholder={m.relayAddrPlaceholder}
-              onInput={(e) => setRelayAddress((e.target as HTMLInputElement).value)}
-            />
-          </div>
-
-          <div class="form-group">
-            <label class="field-label" for="pairing-code">
-              <span>{m.pairingCodeLabel}</span>
-              {snap.hasSavedPairingCode && <span class="field-badge">{m.pairingCodeSavedHint}</span>}
-            </label>
-            <div class="input-with-btn">
-              <input
-                id="pairing-code"
-                class="input input-mono"
-                type={showCode ? 'text' : 'password'}
-                value={pairingCode}
-                disabled={isActive}
-                placeholder={m.pairingCodePlaceholder}
-                onInput={(e) => setPairingCode((e.target as HTMLInputElement).value)}
-              />
-              <button
-                class="inline-btn"
-                type="button"
-                disabled={isActive}
-                onClick={() => setShowCode((v) => !v)}
-              >
-                {showCode ? m.hideCode : m.showCode}
-              </button>
+        {isActive ? (
+          <section class="card target-card">
+            <div class="card-head">
+              <span class="section-title">{m.activeTargetTitle}</span>
+              <span class="section-hint">{m.activeTargetHint}</span>
             </div>
-          </div>
+            <div class={`target-display ${snap.targetIp ? 'target-active' : 'target-empty'}`}>
+              <span class={`status-dot status-dot-${snap.status}`} />
+              <span class="target-ip">{snap.targetIp || m.notConnected}</span>
+            </div>
 
-          <div class="form-group">
-            <label class="field-label" for="operator-name">
-              <span>{m.operatorLabel}</span>
-              <span class="field-hint">{m.operatorHint}</span>
-            </label>
-            <input
-              id="operator-name"
-              class="input"
-              type="text"
-              value={operator}
-              disabled={isActive}
-              placeholder={m.operatorPlaceholder}
-              onInput={(e) => setOperator((e.target as HTMLInputElement).value)}
-            />
-          </div>
+            <div class="endpoint-list">
+              {snap.forwards.map((f) => (
+                <div class="endpoint-row" key={f.local_port}>
+                  <div class="endpoint-main">
+                    <span class="endpoint-tag">{m.targetPortLabel(f.target_port)}</span>
+                    <code class="endpoint-addr">127.0.0.1:{f.local_port}</code>
+                  </div>
+                  <button
+                    class={`copy-btn ${copiedPort === f.local_port ? 'copy-btn-done' : ''}`}
+                    type="button"
+                    onClick={() => onCopyEndpoint(f.local_port)}
+                  >
+                    {copiedPort === f.local_port ? m.copiedBtn : m.copyBtn}
+                  </button>
+                </div>
+              ))}
+            </div>
 
-          <div class="actions">
-            {!isActive ? (
-              <button class="btn btn-primary" type="button" disabled={busy || !snap.engineReady} onClick={onConnect}>
-                {busy ? m.connectingBtn : m.connectBtn}
-              </button>
-            ) : (
+            <div class="actions">
               <button class="btn btn-danger" type="button" disabled={busy} onClick={onDisconnect}>
                 {m.disconnectBtn}
               </button>
-            )}
-          </div>
-        </section>
+            </div>
+          </section>
+        ) : (
+          <section class="card">
+            <div class="form-group">
+              <label class="field-label" for="relay-addr">
+                <span>{m.relayAddrLabel}</span>
+              </label>
+              <input
+                id="relay-addr"
+                class="input input-mono"
+                type="text"
+                value={relayAddress}
+                placeholder={m.relayAddrPlaceholder}
+                onInput={(e) => setRelayAddress((e.target as HTMLInputElement).value)}
+              />
+            </div>
 
-        <section class="card log-card">
-          <div class="card-head">
-            <span class="section-title">{m.activityLogTitle}</span>
+            <div class="form-group">
+              <label class="field-label" for="pairing-code">
+                <span>{m.pairingCodeLabel}</span>
+                {snap.hasSavedPairingCode && <span class="field-badge">{m.pairingCodeSavedHint}</span>}
+              </label>
+              <div class="input-with-btn">
+                <input
+                  id="pairing-code"
+                  class="input input-mono"
+                  type={showCode ? 'text' : 'password'}
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={pairingCode}
+                  placeholder={m.pairingCodePlaceholder}
+                  onInput={(e) => setPairingCode((e.target as HTMLInputElement).value)}
+                />
+                <button
+                  class="inline-btn"
+                  type="button"
+                  onClick={() => setShowCode((v) => !v)}
+                >
+                  {showCode ? m.hideCode : m.showCode}
+                </button>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button class="btn btn-primary" type="button" disabled={busy || !snap.engineReady} onClick={onConnect}>
+                {busy ? m.connectingBtn : m.connectBtn}
+              </button>
+            </div>
+          </section>
+        )}
+
+        <div class="log-toggle-wrap">
+          <button class="log-toggle-btn" type="button" onClick={() => setShowLogs((v) => !v)}>
+            <span>{showLogs ? '▾' : '▸'} {m.activityLogTitle}</span>
             <span class="log-count">{snap.logs.length}</span>
-          </div>
-          <pre class="logs">{snap.logs.length > 0 ? snap.logs.join('\n') : m.idleLog}</pre>
-        </section>
+          </button>
+          {showLogs && (
+            <pre class="logs">{snap.logs.length > 0 ? snap.logs.join('\n') : m.idleLog}</pre>
+          )}
+        </div>
       </main>
     </div>
   )

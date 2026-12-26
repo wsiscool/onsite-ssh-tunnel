@@ -513,10 +513,11 @@ func TestOfflineAuthFailureUpdatesStateFileToOffline(t *testing.T) {
 	}
 	defer relay.Close()
 
-	// Build a pairing code with a DIFFERENT cert fingerprint -> triggers fingerprint_mismatch -> offline.
-	_, otherSum, _ := protocol.GenerateEphemeralCert()
-	otherTok, _ := protocol.GenerateRandomToken()
-	wrongCode, _ := protocol.FormatPairingCode(otherTok, otherSum)
+	// Use a wrong 4-digit pairing code -> triggers invalid_token -> offline.
+	wrongCode := "0000"
+	if relay.PairingCode() == "0000" {
+		wrongCode = "9999"
+	}
 
 	statePath := filepath.Join(t.TempDir(), "current-target.json")
 	sw := routing.NewStateWriter(statePath)
@@ -529,7 +530,7 @@ func TestOfflineAuthFailureUpdatesStateFileToOffline(t *testing.T) {
 		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
 		StateWriter:  sw,
 		OnEvent: func(ev protocol.RPCEvent) {
-			if ev.Code == "fingerprint_mismatch" {
+			if ev.Code == protocol.AuthErrInvalidToken {
 				select {
 				case done <- struct{}{}:
 				default:
@@ -547,7 +548,7 @@ func TestOfflineAuthFailureUpdatesStateFileToOffline(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		client.Stop()
-		t.Fatal("timed out waiting for fingerprint_mismatch")
+		t.Fatal("timed out waiting for invalid_token")
 	}
 
 	raw, err := os.ReadFile(statePath)

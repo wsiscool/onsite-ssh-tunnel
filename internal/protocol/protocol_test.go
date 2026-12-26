@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-func TestPairingCodeFormatParseAndFingerprintVerification(t *testing.T) {
-	cert, sum, err := GenerateEphemeralCert()
+func TestFourDigitPairingCodeFormatAndParse(t *testing.T) {
+	_, sum, err := GenerateEphemeralCert()
 	if err != nil {
 		t.Fatalf("GenerateEphemeralCert: %v", err)
 	}
@@ -15,41 +15,29 @@ func TestPairingCodeFormatParseAndFingerprintVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateRandomToken: %v", err)
 	}
-	if len(token) != 8 {
-		t.Fatalf("expected 8-char base32 token, got %q", token)
+	if len(token) != 4 {
+		t.Fatalf("expected 4-digit pairing code, got %q", token)
 	}
 
 	code, err := FormatPairingCode(token, sum)
 	if err != nil {
 		t.Fatalf("FormatPairingCode: %v", err)
 	}
-	// WD-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX => 3 + 6*4 + 5 = 32 chars
-	if len(code) != 32 || !strings.HasPrefix(code, "WD-") {
-		t.Fatalf("unexpected pairing code format: %q", code)
+	if code != token {
+		t.Fatalf("expected %q, got %q", token, code)
 	}
 
-	parsedToken, fp80, err := ParsePairingCode(strings.ToLower(code))
+	parsedToken, fp, err := ParsePairingCode(" " + code + " ")
 	if err != nil {
 		t.Fatalf("ParsePairingCode: %v", err)
 	}
-	if parsedToken != token {
-		t.Fatalf("token mismatch: got %q want %q", parsedToken, token)
-	}
-	if !VerifyCertFingerprint(cert.Certificate[0], fp80) {
-		t.Fatal("expected certificate fingerprint verification to succeed")
-	}
-
-	otherCert, _, err := GenerateEphemeralCert()
-	if err != nil {
-		t.Fatalf("GenerateEphemeralCert #2: %v", err)
-	}
-	if VerifyCertFingerprint(otherCert.Certificate[0], fp80) {
-		t.Fatal("expected different certificate to fail fingerprint verification")
+	if parsedToken != token || fp != nil {
+		t.Fatalf("unexpected parse result: token=%q fp=%v", parsedToken, fp)
 	}
 }
 
 func TestInvalidPairingCodeRejected(t *testing.T) {
-	for _, bad := range []string{"", "XX-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA", "WD-1234", "WD-0000-0000-0000-0000-0000-0000"} {
+	for _, bad := range []string{"", "123", "12345", "abcd", "12a4", "WD-1234"} {
 		if _, _, err := ParsePairingCode(bad); err == nil {
 			t.Fatalf("expected error for invalid pairing code %q", bad)
 		}
