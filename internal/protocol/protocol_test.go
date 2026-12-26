@@ -71,3 +71,37 @@ func TestRPCEventOKFalseIsSerialized(t *testing.T) {
 		t.Fatalf("expected JSON response to explicitly include \"ok\":false, got: %s", buf.String())
 	}
 }
+
+func TestAuthRequestCapabilitiesAndReverseRDPControlMessage(t *testing.T) {
+	var buf bytes.Buffer
+	req := AuthRequest{
+		Token:             "4829",
+		Version:           ProtocolVersion,
+		Capabilities:      []string{CapReverseRDP},
+		ReverseRDPEnabled: true,
+	}
+	if err := WriteJSONLine(&buf, req); err != nil {
+		t.Fatalf("WriteJSONLine AuthRequest: %v", err)
+	}
+	var gotReq AuthRequest
+	if err := ReadJSONLine(&buf, &gotReq); err != nil {
+		t.Fatalf("ReadJSONLine AuthRequest: %v", err)
+	}
+	if len(gotReq.Capabilities) != 1 || gotReq.Capabilities[0] != CapReverseRDP || !gotReq.ReverseRDPEnabled {
+		t.Fatalf("unexpected AuthRequest round-trip: %+v", gotReq)
+	}
+
+	buf.Reset()
+	enabled := false
+	msg := ControlMessage{Type: CtrlTypeReverseRDPState, Enabled: &enabled}
+	if err := WriteJSONLine(&buf, msg); err != nil {
+		t.Fatalf("WriteJSONLine ControlMessage: %v", err)
+	}
+	var gotMsg ControlMessage
+	if err := ReadJSONLine(&buf, &gotMsg); err != nil {
+		t.Fatalf("ReadJSONLine ControlMessage: %v", err)
+	}
+	if gotMsg.Type != CtrlTypeReverseRDPState || gotMsg.Enabled == nil || *gotMsg.Enabled {
+		t.Fatalf("unexpected ControlMessage round-trip: %+v", gotMsg)
+	}
+}

@@ -8,7 +8,7 @@
 
 - **单条 TLS 1.3 链路承载双向转发**
   - **SSH 正向转发（笔记本 → 目标主机）**：将目标主机上的 SSH / SFTP（`22`）、MySQL（`3306`）等白名单端口映射至笔记本本地回环端口（`127.0.0.1:2222`、`127.0.0.1:13306`）。
-  - **SSH 反向转发（目标主机 → 笔记本）**：在中转服务器内网网卡上开放入口端口（`2200`），目标主机无需装任何软件，直接执行 `ssh -p 2200 <laptop_user>@<relay_lan_ip>` 即可反向 SSH 登录到笔记本。
+  - **SSH 反向转发（目标主机 → 笔记本）**：在中转服务器内网网卡上开放入口端口（`2200`），目标主机无需装任何软件，直接执行 `ssh -p 2200 <laptop_user>@<relay_lan_ip>` 即可反向 SSH 登录到笔记本；另支持**可选的反向 RDP 远程桌面（`mstsc`，`:33890 → 笔记本 127.0.0.1:3389`）**，两端默认关闭。
 - **目标主机零部署**：直接复用目标主机原生 OpenSSH 与现有数据库/服务。
 - **严格的网络与会话隔离**：
   - 控制端口（`7443`）仅绑定所选直连网卡 IPv4，禁止 `0.0.0.0`。
@@ -56,9 +56,10 @@
 3. 选择**笔记本直连网卡**（`control_bind`，不可与通往 `target_ip` 的内网网卡相同）。
 4. 记下本次启动临时生成的 **4 位数字配对码**（如 `4829`）以及控制台打印的 `ssh -p 2200` 命令。
 5. 运行中常用控制台命令：
-   - `target <ipv4>` — 运行中切换目标主机（自动断开旧流、跨网卡时自动重绑 `2200`、通知笔记本更新）。
+   - `target <ipv4>` — 运行中切换目标主机（自动断开旧流、跨网卡时自动重绑 `2200` 及 RDP 入口、通知笔记本更新）。
+   - `rdp on` / `rdp off` — 运行时开启或关闭反向 RDP 入口（默认 `:33890`）并自动保存到 `config.yaml`。
    - `firewall` — 重新检测 Windows 防火墙规则。
-   - `status` — 查看当前在线状态、目标 IP、监听地址及当前配对码。
+   - `status` — 查看当前在线状态、目标 IP、监听地址、RDP 状态及当前配对码。
    - `quit` — 正常退出（会通知笔记本立刻切回未连接状态）。
 
 ### 2. 配置中转服务器 Windows 防火墙
@@ -71,6 +72,8 @@
 # 添加入站放行规则（实际地址由 relay-server.exe 启动时自动填好）
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <CONTROL_BIND_IP> -LocalPort 7443
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
+# 仅在启用反向 RDP（rdp on / rdp_entry_port: 33890）时需要：
+New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-33890' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 33890
 # 仅在启用 discovery 时需要：
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
@@ -108,6 +111,20 @@ Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-
   ssh -p 2200 <laptop_user>@<RELAY_ENTRY_BIND_IP>
   ```
   仅来源 IP 等于当前 `target_ip` 的连接会被放行，其他主机访问 `2200` 会被立即拒绝。
+
+- **可选：反向远程桌面 `mstsc`（目标主机 → 笔记本，双端默认关闭）**：
+  1. 在中转服务器控制台输入 `rdp on`（或在 `config.yaml` 中设置 `rdp_entry_port: 33890`），并按提示添加 `SSH-Tunnel-RDP-33890` 防火墙规则。
+  2. 在笔记本 Orca 插件面板中打开 **「允许目标机远程桌面到本机」** 开关（运行时立即生效，无需重连，**断开后自动关闭**）。
+  3. 在目标主机上运行远程桌面连接：
+     ```powershell
+     mstsc /v:<RELAY_ENTRY_BIND_IP>:33890
+     ```
+  - **前置条件与注意事项**：
+    - 笔记本需要 **Windows 11 专业版 / 企业版** 并在系统设置中开启「远程桌面」（Windows 家庭版不支持被 `mstsc` 远程，但反向 SSH `2200` 仍可正常使用）。
+    - 在目标主机上使用 `mstsc` 登录时，需要填写笔记本的 **Windows 账户密码**；如果笔记本登录的是微软账户，必须填写**微软账户密码**（**PIN 码和 Windows Hello 不可用**）。
+    - 远程桌面期间，笔记本本机屏幕会自动锁屏；目标主机首次连接时弹出证书提示属正常现象。
+  - **笔记本暴露面加固（外部 Wi-Fi 安全建议）**：
+    - 隧道仅通过 `127.0.0.1` 回环访问笔记本的 `sshd`（`22`）和远程桌面（`3389`），而 Windows 防火墙**不会拦截回环流量**。建议在笔记本上**禁用** `OpenSSH-Server-In-TCP` 和 `Remote Desktop` 入站防火墙规则，避免笔记本连接外部 Wi-Fi 时对外暴露 `22`/`3389` 端口。
 
 ---
 

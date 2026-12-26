@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +12,7 @@ import { TunnelEngineManager, type TunnelEngine } from './engine.ts'
 
 const execFileAsync = promisify(execFile)
 
-export const REQUIRED_ENGINE_VERSION = '0.1.6'
+export const REQUIRED_ENGINE_VERSION = '0.1.7'
 const SECRET_PAIRING_CODE = 'pairing-code'
 const DEFAULT_FORWARDS = [
   { local_port: 2222, target_port: 22 },
@@ -23,7 +24,25 @@ export interface WorkerControllerOptions {
   shutdownTimeoutMs?: number
   engineFactory?: (onEvent: (ev: RPCEvent) => void) => TunnelEngine
   probeEngineVersion?: (exePath: string) => Promise<string>
+  probeLocalRdp?: (port: number) => Promise<boolean>
   openDirectory?: (dir: string) => void
+}
+
+function defaultProbeLocalRdp(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host: '127.0.0.1', port })
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      sock.destroy()
+      resolve(ok)
+    }
+    sock.setTimeout(300)
+    sock.once('connect', () => finish(true))
+    sock.once('timeout', () => finish(false))
+    sock.once('error', () => finish(false))
+  })
 }
 
 export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControllerOptions = {}) {
@@ -40,6 +59,8 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
     engineOutdated: false,
     enginePath: '',
     engineDir: '',
+    allowReverseRdp: false,
+    localRdpReady: null,
     forwards: [...DEFAULT_FORWARDS],
     errorCode: '',
     errorMessage: '',
@@ -97,6 +118,10 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
         (snapshot.errorCode !== '' || snapshot.errorMessage !== '')
 
       snapshot.status = nextStatus
+      if (nextStatus === 'offline') {
+        snapshot.allowReverseRdp = false
+        snapshot.localRdpReady = null
+      }
       if (ev.target_ip !== undefined) snapshot.targetIp = ev.target_ip
       if (ev.forwards && ev.forwards.length > 0) snapshot.forwards = ev.forwards
 
@@ -317,6 +342,26 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       return { ...snapshot }
     }),
 
+    api.panels.handle('tunnel.setAllowReverseRdp', async (input: { enabled: boolean }) => {
+      await initPromise
+      const m = currentMessages()
+      const enabled = Boolean(input?.enabled)
+      snapshot.allowReverseRdp = enabled
+      if (enabled) {
+        const probe = opts.probeLocalRdp ?? defaultProbeLocalRdp
+        snapshot.localRdpReady = await probe(3389)
+        pushLog(m.reverseRdpEnabledLog)
+      } else {
+        snapshot.localRdpReady = null
+        pushLog(m.reverseRdpDisabledLog)
+      }
+      if (engine) {
+        engine.setAllowReverseRdp(enabled)
+      }
+      broadcastSnapshot()
+      return { ...snapshot }
+    }),
+
     api.panels.handle('tunnel.connect', async (input: ConnectInput) => {
       await initPromise
       const m = currentMessages()
@@ -349,6 +394,8 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       ])
       snapshot.operator = operator
       snapshot.relayAddress = relayAddress
+      snapshot.allowReverseRdp = false
+      snapshot.localRdpReady = null
       snapshot.errorCode = ''
       snapshot.errorMessage = ''
       snapshot.status = 'reconnecting'
@@ -368,6 +415,8 @@ export function createWorkerController(api: OrcaWorkerApi, opts: WorkerControlle
       await stopEngine()
       snapshot.status = 'offline'
       snapshot.targetIp = ''
+      snapshot.allowReverseRdp = false
+      snapshot.localRdpReady = null
       snapshot.errorCode = ''
       snapshot.errorMessage = ''
       pushLog(m.disconnectedLog)

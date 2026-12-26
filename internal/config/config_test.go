@@ -17,8 +17,11 @@ func TestRelayConfigLoadSaveAndPublicKeyOverride(t *testing.T) {
 	if err != nil || exists {
 		t.Fatalf("expected missing default config, got exists=%v err=%v", exists, err)
 	}
-	if cfg.EntryPort != 2200 || cfg.MaxConcurrentStream != 32 || cfg.ReservedSSHStreams != 4 || cfg.MaxBandwidthMBPerS != 20 {
+	if cfg.EntryPort != 2200 || cfg.RDPEntryPort != 0 || cfg.MaxConcurrentStream != 32 || cfg.ReservedSSHStreams != 4 || cfg.MaxBandwidthMBPerS != 20 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if len(cfg.AllowedTargetPorts) != 2 || cfg.AllowedTargetPorts[0] != 22 || cfg.AllowedTargetPorts[1] != 3306 {
+		t.Fatalf("AllowedTargetPorts default must remain [22 3306], got %v", cfg.AllowedTargetPorts)
 	}
 	if d, err := cfg.ParseIdleTimeout(); err != nil || d != DefaultIdleTimeout {
 		t.Fatalf("unexpected idle timeout: %v %v", d, err)

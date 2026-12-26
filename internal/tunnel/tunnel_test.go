@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	"ssh-tunneling/internal/config"
 	"ssh-tunneling/internal/protocol"
 	"ssh-tunneling/internal/routing"
@@ -801,5 +803,466 @@ func TestReconnectTimeoutTransitionsClientToOffline(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for reconnect_timeout event")
+	}
+}
+
+func TestReverseRDPDisabledByDefaultAndLiveToggle(t *testing.T) {
+	laptopSSH, laptopSSHPort := startEchoServer(t, "SSH:")
+	defer laptopSSH.Close()
+
+	// Persistent holding server for RDP so we can verify active RDP stream is cut off immediately on toggle off.
+	rdpLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake rdp: %v", err)
+	}
+	defer rdpLn.Close()
+	laptopRDPPort := rdpLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, err := rdpLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 128)
+				for {
+					n, err := conn.Read(buf)
+					if err != nil {
+						return
+					}
+					_, _ = conn.Write(append([]byte("RDP:"), buf[:n]...))
+				}
+			}(c)
+		}
+	}()
+
+	var logMu sync.Mutex
+	var logs []string
+	logger := func(format string, args ...any) {
+		logMu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		logMu.Unlock()
+	}
+
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:      "127.0.0.1:0",
+		EntryAddr:        "127.0.0.1:0",
+		TargetController: targetCtrl,
+		Logger:           logger,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	// 1. Disabled by default.
+	if relay.RDPEntryAddr() != "" || relay.RDPEntryPort() != 0 {
+		t.Fatalf("expected reverse RDP disabled by default, got %q", relay.RDPEntryAddr())
+	}
+
+	// 2. Enable at runtime via EnableRDPEntry (simulating `rdp on`).
+	rdpPort := freePort(t)
+	if err := relay.EnableRDPEntry(rdpPort); err != nil {
+		t.Fatalf("EnableRDPEntry: %v", err)
+	}
+	if relay.RDPEntryPort() != rdpPort {
+		t.Fatalf("expected rdp port %d, got %d", rdpPort, relay.RDPEntryPort())
+	}
+
+	// Connect laptop with default AllowReverseRDP=false.
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  relay.PairingCode(),
+		LocalSSHPort: laptopSSHPort,
+		LocalRDPPort: laptopRDPPort,
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		StateWriter:  routing.NewStateWriter(filepath.Join(t.TempDir(), "s.json")),
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+	waitForStatus(t, client, routing.StatusOnline, 3*time.Second)
+
+	// 3. With laptop switch OFF, Server A rejects RDP entry and logs "reverse RDP disabled".
+	cOff, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial rdp entry: %v", err)
+	}
+	_ = cOff.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 32)
+	if _, err := cOff.Read(buf); err == nil {
+		t.Fatal("expected RDP connection to be closed when laptop switch is off")
+	}
+	_ = cOff.Close()
+	time.Sleep(50 * time.Millisecond)
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if !strings.Contains(joined, "reverse RDP disabled") {
+		t.Fatalf("expected diagnostic log for disabled laptop switch, got:\n%s", joined)
+	}
+
+	// 4. Turn switch ON live without reconnecting -> RDP works!
+	client.SetAllowReverseRDP(true)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		hasCap, en := relay.RDPSessionState()
+		if hasCap && en {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	rdpConn, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial rdp entry after enable: %v", err)
+	}
+	defer rdpConn.Close()
+	_, _ = rdpConn.Write([]byte("hello"))
+	_ = rdpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err := rdpConn.Read(buf)
+	if err != nil || string(buf[:n]) != "RDP:hello" {
+		t.Fatalf("expected RDP:hello, got %q err=%v", string(buf[:n]), err)
+	}
+
+	// 5. Turn switch OFF live -> active RDP stream is cut off immediately while SSH still works!
+	client.SetAllowReverseRDP(false)
+	_ = rdpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := rdpConn.Read(buf); err == nil {
+		t.Fatal("expected active RDP stream to close immediately after SetAllowReverseRDP(false)")
+	}
+
+	sshConn, err := net.DialTimeout("tcp4", relay.EntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial ssh entry after rdp off: %v", err)
+	}
+	defer sshConn.Close()
+	_, _ = sshConn.Write([]byte("ping"))
+	_ = sshConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err = sshConn.Read(buf)
+	if err != nil || string(buf[:n]) != "SSH:ping" {
+		t.Fatalf("expected SSH to keep working after RDP turned off, got %q err=%v", string(buf[:n]), err)
+	}
+
+	// 6. DisableRDPEntry (`rdp off`) closes the RDP listener cleanly.
+	oldRDPAddr := relay.RDPEntryAddr()
+	if err := relay.DisableRDPEntry(); err != nil {
+		t.Fatalf("DisableRDPEntry: %v", err)
+	}
+	if relay.RDPEntryAddr() != "" {
+		t.Fatalf("expected empty RDPEntryAddr after DisableRDPEntry")
+	}
+	if c2, err := net.DialTimeout("tcp4", oldRDPAddr, 300*time.Millisecond); err == nil {
+		_ = c2.Close()
+		t.Fatal("expected RDP listener to be closed after DisableRDPEntry")
+	}
+}
+
+func TestLegacyLaptopWithoutRDPCapabilityRejectedCleanly(t *testing.T) {
+	var logMu sync.Mutex
+	var logs []string
+	logger := func(format string, args ...any) {
+		logMu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		logMu.Unlock()
+	}
+
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:      "127.0.0.1:0",
+		EntryAddr:        "127.0.0.1:0",
+		RDPEntryAddr:     "127.0.0.1:0",
+		TargetController: targetCtrl,
+		Logger:           logger,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	// Manually connect as a legacy laptop that sends NO Capabilities.
+	rawConn, err := tls.Dial("tcp4", relay.ControlAddr(), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})
+	if err != nil {
+		t.Fatalf("tls.Dial: %v", err)
+	}
+	defer rawConn.Close()
+	ycfg := yamux.DefaultConfig()
+	ycfg.LogOutput = io.Discard
+	sess, err := yamux.Client(rawConn, ycfg)
+	if err != nil {
+		t.Fatalf("yamux.Client: %v", err)
+	}
+	defer sess.Close()
+	ctrlStream, err := sess.Open()
+	if err != nil {
+		t.Fatalf("sess.Open: %v", err)
+	}
+	if err := protocol.WriteJSONLine(ctrlStream, protocol.AuthRequest{
+		Token:   relay.PairingCode(),
+		Version: protocol.ProtocolVersion,
+	}); err != nil {
+		t.Fatalf("write auth: %v", err)
+	}
+	var resp protocol.AuthResponse
+	if err := protocol.ReadJSONLine(ctrlStream, &resp); err != nil || !resp.OK {
+		t.Fatalf("auth failed: %+v err=%v", resp, err)
+	}
+
+	// Track whether relay erroneously opens any reverse stream to this legacy laptop.
+	streamOpened := make(chan struct{}, 1)
+	go func() {
+		if st, err := sess.Accept(); err == nil {
+			_ = st.Close()
+			streamOpened <- struct{}{}
+		}
+	}()
+
+	rdpConn, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial rdp entry: %v", err)
+	}
+	_ = rdpConn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 16)
+	if _, err := rdpConn.Read(buf); err == nil {
+		t.Fatal("expected legacy laptop RDP entry to be closed")
+	}
+	_ = rdpConn.Close()
+
+	select {
+	case <-streamOpened:
+		t.Fatal("relay must NOT open a reverse stream to a legacy laptop lacking reverse_rdp capability")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if !strings.Contains(joined, "laptop version too old") {
+		t.Fatalf("expected 'laptop version too old' log, got:\n%s", joined)
+	}
+}
+
+func TestReverseRDPRuntimeStatePersistsAcrossReconnect(t *testing.T) {
+	rdpEcho, rdpPort := startEchoServer(t, "RDP-RECONN:")
+	defer rdpEcho.Close()
+
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:       "127.0.0.1:0",
+		EntryAddr:         "127.0.0.1:0",
+		RDPEntryAddr:      "127.0.0.1:0",
+		TargetController:  targetCtrl,
+		HeartbeatInterval: 150 * time.Millisecond,
+		HeartbeatTimeout:  400 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress:      relay.ControlAddr(),
+		PairingCode:       relay.PairingCode(),
+		LocalRDPPort:      rdpPort,
+		AllowReverseRDP:   false,
+		Forwards:          []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		StateWriter:       routing.NewStateWriter(filepath.Join(t.TempDir(), "s.json")),
+		HeartbeatInterval: 150 * time.Millisecond,
+		HeartbeatTimeout:  400 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+	waitForStatus(t, client, routing.StatusOnline, 3*time.Second)
+
+	// Enable switch at runtime while connected.
+	client.SetAllowReverseRDP(true)
+	time.Sleep(50 * time.Millisecond)
+
+	// Simulate transient network drop by forcefully closing the server's active yamux session.
+	relay.mu.Lock()
+	oldSess := relay.activeSession
+	relay.mu.Unlock()
+	if oldSess == nil {
+		t.Fatal("expected active session")
+	}
+	_ = oldSess.Close()
+
+	// Wait for client to automatically reconnect and re-authenticate.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		relay.mu.Lock()
+		cur := relay.activeSession
+		relay.mu.Unlock()
+		if cur != nil && cur != oldSess && !cur.IsClosed() {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	hasCap, enabled := relay.RDPSessionState()
+	if !hasCap || !enabled {
+		t.Fatalf("expected Server A to retain reverse_rdp_enabled=true after reconnect, got hasCap=%v enabled=%v", hasCap, enabled)
+	}
+
+	conn, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial rdp entry after reconnect: %v", err)
+	}
+	defer conn.Close()
+	_, _ = conn.Write([]byte("ok"))
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 32)
+	n, err := conn.Read(buf)
+	if err != nil || string(buf[:n]) != "RDP-RECONN:ok" {
+		t.Fatalf("expected RDP-RECONN:ok after reconnect, got %q err=%v", string(buf[:n]), err)
+	}
+}
+
+func TestSwitchTargetRebindsRDPEntryListenerOnDemand(t *testing.T) {
+	controlIface := winconsole.NetInterface{Index: 1, Name: "DirectLink", IP: "192.168.5.107"}
+	ifaces := []winconsole.NetInterface{
+		controlIface,
+		{Index: 2, Name: "PlantLAN1", IP: "10.10.1.10"},
+		{Index: 3, Name: "PlantLAN2", IP: "10.20.1.10"},
+	}
+	routeForValidation := func(targetIP string) (string, error) {
+		if strings.HasPrefix(targetIP, "10.20.") {
+			return "10.20.1.10", nil
+		}
+		return "10.10.1.10", nil
+	}
+	resolveBindIP := func(targetIP string) (string, error) {
+		if strings.HasPrefix(targetIP, "10.20.") {
+			return "127.0.0.2", nil
+		}
+		return "127.0.0.1", nil
+	}
+
+	targetCtrl := routing.NewTargetController(
+		"10.10.1.50",
+		[]string{"192.168.5.107", "10.10.1.10", "10.20.1.10"},
+		ifaces,
+		controlIface,
+		routeForValidation,
+	)
+
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		RDPEntryAddr:       "127.0.0.1:0",
+		TargetController:   targetCtrl,
+		ResolveEntryBindIP: resolveBindIP,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	origRDPAddr := relay.RDPEntryAddr()
+	_, rdpPortStr, _ := net.SplitHostPort(origRDPAddr)
+
+	if err := relay.SwitchTarget("10.20.1.88"); err != nil {
+		t.Fatalf("SwitchTarget: %v", err)
+	}
+	if relay.RDPEntryAddr() != "127.0.0.2:"+rdpPortStr {
+		t.Fatalf("expected rebound RDP addr 127.0.0.2:%s, got %s", rdpPortStr, relay.RDPEntryAddr())
+	}
+	if c, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second); err != nil {
+		t.Fatalf("rebound RDP listener not accepting: %v", err)
+	} else {
+		_ = c.Close()
+	}
+	if c, err := net.DialTimeout("tcp4", origRDPAddr, 300*time.Millisecond); err == nil {
+		_ = c.Close()
+		t.Fatalf("expected old RDP listener %s to be closed", origRDPAddr)
+	}
+}
+
+func TestLaptopRejectsDisallowedReversePortAndNonTargetRDPEntry(t *testing.T) {
+	// 1. Disallowed reverse port (445) rejected directly by handleReverseStream.
+	c, err := NewLaptopClient(LaptopOptions{
+		RelayAddress:    "127.0.0.1:7443",
+		PairingCode:     "4829",
+		AllowReverseRDP: true,
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	s1, s2 := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.handleReverseStream(s1)
+	}()
+	_ = protocol.WriteJSONLine(s2, protocol.StreamHeader{Dir: protocol.DirReverse, LocalPort: 445})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected handleReverseStream to reject port 445 immediately")
+	}
+	_ = s2.Close()
+
+	// 2. Non-target source IP rejected on RDP entry listener.
+	var logMu sync.Mutex
+	var logs []string
+	targetCtrl := routing.NewTargetController("10.10.2.88", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:      "127.0.0.1:0",
+		EntryAddr:        "127.0.0.1:0",
+		RDPEntryAddr:     "127.0.0.1:0",
+		TargetController: targetCtrl,
+		Logger: func(format string, args ...any) {
+			logMu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			logMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	conn, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial rdp entry: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 16)
+	if _, err := conn.Read(buf); err == nil {
+		t.Fatal("expected non-target connection on RDP entry to be closed")
+	}
+	_ = conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if !strings.Contains(joined, "source IP 127.0.0.1 != target_ip 10.10.2.88") {
+		t.Fatalf("expected source IP rejection log on RDP entry, got:\n%s", joined)
 	}
 }

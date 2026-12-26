@@ -115,9 +115,15 @@ func main() {
 		_ = winconsole.SetTitle(fmt.Sprintf("[SSH-Tunnel Relay] %s | Target: %s", state, targetCtrl.Current()))
 	}
 
+	rdpEntryAddr := ""
+	if cfg.RDPEntryPort > 0 {
+		rdpEntryAddr = fmt.Sprintf("%s:%d", routeSrcIP, cfg.RDPEntryPort)
+	}
+
 	relay, err := tunnel.NewRelayServer(tunnel.RelayOptions{
 		ControlAddr:        controlBind,
 		EntryAddr:          fmt.Sprintf("%s:%d", routeSrcIP, cfg.EntryPort),
+		RDPEntryAddr:       rdpEntryAddr,
 		AllowedTargetPorts: cfg.AllowedTargetPorts,
 		TargetController:   targetCtrl,
 		IdleTracker:        idleTracker,
@@ -180,6 +186,11 @@ func main() {
 	fmt.Println("============================================================")
 	fmt.Printf("  Control Bind (Direct Link) : %s\n", controlBind)
 	fmt.Printf("  Entry Bind (Intranet Only) : %s\n", relay.EntryAddr())
+	if rdpAddr := relay.RDPEntryAddr(); rdpAddr != "" {
+		fmt.Printf("  RDP Entry (Intranet Only)  : %s\n", rdpAddr)
+	} else {
+		fmt.Printf("  RDP Entry (Reverse mstsc)  : DISABLED (type 'rdp on' to enable)\n")
+	}
 	fmt.Printf("  Pairing Code (Ephemeral)   : %s\n", relay.PairingCode())
 	fmt.Printf("  Active Target (Server B)   : %s\n", targetIP)
 	fmt.Printf("  Allowed Target Ports       : %v\n", cfg.AllowedTargetPorts)
@@ -192,20 +203,29 @@ func main() {
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println("  On Server B, run:")
 	fmt.Printf("    ssh -p %d <laptop_user>@%s\n", cfg.EntryPort, relay.EntryBindIP())
+	if rdpPort := relay.RDPEntryPort(); rdpPort > 0 {
+		fmt.Printf("    mstsc /v:%s:%d\n", relay.EntryBindIP(), rdpPort)
+	}
 	fmt.Println("============================================================")
 
 	// Read-only Windows Firewall audit helper (can be re-run anytime via `firewall` command).
 	exePath, _ := os.Executable()
-	expectedRules := []string{"SSH-Tunnel-Control-7443", "SSH-Tunnel-Entry-2200"}
-	if discoveryActive {
-		expectedRules = append(expectedRules, "SSH-Tunnel-Discovery-7444")
+	currentExpectedRules := func() []string {
+		rules := []string{"SSH-Tunnel-Control-7443", "SSH-Tunnel-Entry-2200"}
+		if p := relay.RDPEntryPort(); p > 0 {
+			rules = append(rules, fmt.Sprintf("SSH-Tunnel-RDP-%d", p))
+		}
+		if discoveryActive {
+			rules = append(rules, "SSH-Tunnel-Discovery-7444")
+		}
+		return rules
 	}
 	runFirewallAudit := func(showOK bool) {
-		res := winconsole.AuditWindowsFirewall(exePath, expectedRules)
+		res := winconsole.AuditWindowsFirewall(exePath, currentExpectedRules())
 		if fwWarn := winconsole.FormatFirewallAuditWarning(res); fwWarn != "" {
 			fmt.Print(fwWarn)
 			if showOK && len(res.MissingExpectedRules) > 0 {
-				printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, targetCtrl.Current(), discoveryActive, cfg.DiscoveryPort)
+				printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, relay.RDPEntryPort(), targetCtrl.Current(), discoveryActive, cfg.DiscoveryPort)
 			}
 			return
 		}
@@ -215,10 +235,10 @@ func main() {
 	}
 
 	runFirewallAudit(false)
-	printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, targetIP, discoveryActive, cfg.DiscoveryPort)
+	printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, relay.RDPEntryPort(), targetIP, discoveryActive, cfg.DiscoveryPort)
 	fmt.Println("提示 / Tip: 如刚才弹出 Windows 防火墙窗口，请点「取消」，处理后输入 firewall 重新检测。")
 	fmt.Println("            If a Windows Firewall popup appeared, click Cancel, then type 'firewall' to re-audit.")
-	fmt.Println("Commands: target <ipv4> | firewall | status | help | quit")
+	fmt.Println("Commands: target <ipv4> | rdp on|off | firewall | status | help | quit")
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -248,16 +268,60 @@ func main() {
 				online, op, _ := relay.SessionStatus()
 				updateTitle(online, op)
 				newEntryIP := relay.EntryBindIP()
+				rdpPort := relay.RDPEntryPort()
 				fmt.Printf("Target switched to %s (old streams closed, laptop notified; entry bound on %s:%d).\n", newIP, newEntryIP, cfg.EntryPort)
 				fmt.Printf("On Server B, run: ssh -p %d <laptop_user>@%s\n", cfg.EntryPort, newEntryIP)
-				printEntryFirewallUpdate(newEntryIP, cfg.EntryPort, newIP)
+				if rdpPort > 0 {
+					fmt.Printf("                  mstsc /v:%s:%d\n", newEntryIP, rdpPort)
+				}
+				printEntryFirewallUpdate(newEntryIP, cfg.EntryPort, rdpPort, newIP)
+			case "rdp":
+				if len(fields) != 2 {
+					fmt.Println("Usage: rdp on | rdp off")
+					continue
+				}
+				switch strings.ToLower(fields[1]) {
+				case "on":
+					port := cfg.RDPEntryPort
+					if port <= 0 {
+						port = config.DefaultRDPEntryPort
+					}
+					if err := relay.EnableRDPEntry(port); err != nil {
+						fmt.Printf("Failed to enable reverse RDP: %v\n", err)
+						continue
+					}
+					cfg.RDPEntryPort = port
+					_ = config.SaveRelayConfig(cfgPath, cfg)
+					entryIP := relay.EntryBindIP()
+					curTarget := targetCtrl.Current()
+					fmt.Printf("Reverse RDP enabled on %s:%d (saved to config.yaml).\n", entryIP, port)
+					fmt.Printf("On Server B, run: mstsc /v:%s:%d\n", entryIP, port)
+					fmt.Println("[Windows Firewall Rule for Reverse RDP — Run in Administrator PowerShell]")
+					fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-%d' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", port, entryIP, curTarget, port)
+				case "off":
+					prevPort := relay.RDPEntryPort()
+					_ = relay.DisableRDPEntry()
+					cfg.RDPEntryPort = 0
+					_ = config.SaveRelayConfig(cfgPath, cfg)
+					fmt.Println("Reverse RDP disabled (saved rdp_entry_port=0 to config.yaml; active RDP streams closed).")
+					if prevPort > 0 {
+						fmt.Printf("Optional cleanup in Administrator PowerShell:\n  Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-%d'\n", prevPort)
+					}
+				default:
+					fmt.Println("Usage: rdp on | rdp off")
+				}
 			case "firewall":
 				runFirewallAudit(true)
 			case "status":
 				online, op, activeTarget := relay.SessionStatus()
-				fmt.Printf("Status: laptop_online=%v operator=%q target_ip=%s control_bind=%s entry_bind=%s pairing_code=%s\n", online, op, activeTarget, controlBind, relay.EntryAddr(), relay.PairingCode())
+				rdpCap, rdpLaptopOn := relay.RDPSessionState()
+				rdpState := "DISABLED"
+				if rdpAddr := relay.RDPEntryAddr(); rdpAddr != "" {
+					rdpState = fmt.Sprintf("ENABLED (%s, laptop_cap=%v, laptop_switch=%v)", rdpAddr, rdpCap, rdpLaptopOn)
+				}
+				fmt.Printf("Status: laptop_online=%v operator=%q target_ip=%s control_bind=%s entry_bind=%s rdp=%s pairing_code=%s\n", online, op, activeTarget, controlBind, relay.EntryAddr(), rdpState, relay.PairingCode())
 			case "help":
-				fmt.Println("Commands: target <ipv4> | firewall | status | help | quit")
+				fmt.Println("Commands: target <ipv4> | rdp on|off | firewall | status | help | quit")
 			case "quit", "exit":
 				select {
 				case shutdownCh <- "operator requested quit":
@@ -278,7 +342,7 @@ func main() {
 	}
 }
 
-func printFirewallCommands(ctrlIP, ctrlPort, entryIP string, entryPort int, targetIP string, discoveryActive bool, discoveryPort int) {
+func printFirewallCommands(ctrlIP, ctrlPort, entryIP string, entryPort, rdpEntryPort int, targetIP string, discoveryActive bool, discoveryPort int) {
 	fmt.Println()
 	fmt.Println("[Windows Firewall Helper — Run in an Administrator PowerShell; this program does NOT modify firewall rules]")
 	fmt.Println("[注意: 弹窗请点「取消」（默认关闭比放开全部端口安全），然后输入 firewall 检测并按提示禁用自动生成的 Block 规则，再执行下方 SSH-Tunnel-* 命令]")
@@ -286,21 +350,26 @@ func printFirewallCommands(ctrlIP, ctrlPort, entryIP string, entryPort int, targ
 	fmt.Println("Add rules:")
 	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -LocalPort %s\n", ctrlIP, ctrlPort)
 	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", entryIP, targetIP, entryPort)
+	removeNames := []string{"'SSH-Tunnel-Control-7443'", "'SSH-Tunnel-Entry-2200'"}
+	if rdpEntryPort > 0 {
+		fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-%d' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", rdpEntryPort, entryIP, targetIP, rdpEntryPort)
+		removeNames = append(removeNames, fmt.Sprintf("'SSH-Tunnel-RDP-%d'", rdpEntryPort))
+	}
 	if discoveryActive {
 		fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort %d\n", discoveryPort)
+		removeNames = append(removeNames, "'SSH-Tunnel-Discovery-7444'")
 	}
 	fmt.Println("Remove rules after troubleshooting:")
-	if discoveryActive {
-		fmt.Println("  Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-Discovery-7444'")
-	} else {
-		fmt.Println("  Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200'")
-	}
+	fmt.Printf("  Remove-NetFirewallRule -DisplayName %s\n", strings.Join(removeNames, ","))
 	fmt.Println()
 }
 
-func printEntryFirewallUpdate(entryIP string, entryPort int, newTargetIP string) {
-	fmt.Println("[Updated Windows Firewall Rule for Port 2200 — Run in Administrator PowerShell]")
+func printEntryFirewallUpdate(entryIP string, entryPort, rdpEntryPort int, newTargetIP string) {
+	fmt.Println("[Updated Windows Firewall Rules — Run in Administrator PowerShell]")
 	fmt.Printf("  Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress %s -RemoteAddress %s\n", entryIP, newTargetIP)
 	fmt.Printf("  # Or if rule does not exist yet:\n")
 	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", entryIP, newTargetIP, entryPort)
+	if rdpEntryPort > 0 {
+		fmt.Printf("  Set-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-%d' -LocalAddress %s -RemoteAddress %s\n", rdpEntryPort, entryIP, newTargetIP)
+	}
 }

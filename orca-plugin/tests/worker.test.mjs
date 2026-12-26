@@ -106,6 +106,7 @@ test('worker handles connect success, connect failure, fingerprint_mismatch, alr
       emitEvent = onEvent
       return {
         connect() {},
+        setAllowReverseRdp() {},
         async stop() {}
       }
     }
@@ -168,7 +169,7 @@ test('worker handles connect success, connect failure, fingerprint_mismatch, alr
   const zhCtrl = createWorkerController(apiZh, {
     engineFactory: (onEvent) => {
       zhEmit = onEvent
-      return { connect() {}, async stop() {} }
+      return { connect() {}, setAllowReverseRdp() {}, async stop() {} }
     }
   })
   await zhHandlers.get('tunnel.setLanguage')({ language: 'zh-CN' })
@@ -269,12 +270,13 @@ test('engine process is auto-stopped on connect failure, fatal auth error, and o
   let openedDir = ''
   const ctrl = createWorkerController(api, {
     exePath: process.execPath,
-    probeEngineVersion: async () => '0.1.6',
+    probeEngineVersion: async () => '0.1.7',
     openDirectory: (dir) => { openedDir = dir },
     engineFactory: (onEvent) => {
       emitEvent = onEvent
       return {
         connect() {},
+        setAllowReverseRdp() {},
         async stop() { stopCount += 1 }
       }
     }
@@ -338,6 +340,56 @@ test('engine process is auto-stopped on connect failure, fatal auth error, and o
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(stopCount, 5)
   assert.equal(ctrl.getSnapshot().status, 'offline')
+
+  await ctrl.dispose()
+})
+
+test('allowReverseRdp defaults to false, toggles live without reconnecting, probes local 3389, and resets on disconnect', async () => {
+  const { api, panelHandlers } = createMockApi()
+  let emitEvent = null
+  const rdpCommands = []
+  let localRdpListening = false
+  const ctrl = createWorkerController(api, {
+    exePath: process.execPath,
+    probeEngineVersion: async () => '0.1.7',
+    probeLocalRdp: async () => localRdpListening,
+    engineFactory: (onEvent) => {
+      emitEvent = onEvent
+      return {
+        connect() {},
+        setAllowReverseRdp(v) { rdpCommands.push(v) },
+        async stop() {}
+      }
+    }
+  })
+
+  await panelHandlers.get('tunnel.connect')({
+    relayAddress: '192.168.5.107:7443',
+    pairingCode: '4829',
+    operator: 'alice'
+  })
+  emitEvent({ type: 'state', status: 'online', target_ip: '10.10.2.88' })
+  assert.equal(ctrl.getSnapshot().allowReverseRdp, false)
+
+  // Turn on while local 3389 is NOT listening -> sends live RPC and flags localRdpReady=false
+  let snap = await panelHandlers.get('tunnel.setAllowReverseRdp')({ enabled: true })
+  assert.equal(snap.allowReverseRdp, true)
+  assert.equal(snap.localRdpReady, false)
+  assert.deepEqual(rdpCommands, [true])
+
+  // Turn off -> sends live RPC immediately
+  snap = await panelHandlers.get('tunnel.setAllowReverseRdp')({ enabled: false })
+  assert.equal(snap.allowReverseRdp, false)
+  assert.equal(snap.localRdpReady, null)
+  assert.deepEqual(rdpCommands, [true, false])
+
+  // Turn on again while local 3389 IS listening, then disconnect -> auto-resets to false
+  localRdpListening = true
+  snap = await panelHandlers.get('tunnel.setAllowReverseRdp')({ enabled: true })
+  assert.equal(snap.localRdpReady, true)
+  snap = await panelHandlers.get('tunnel.disconnect')()
+  assert.equal(snap.allowReverseRdp, false)
+  assert.equal(snap.localRdpReady, null)
 
   await ctrl.dispose()
 })

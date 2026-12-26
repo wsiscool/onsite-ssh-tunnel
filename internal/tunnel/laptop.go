@@ -31,6 +31,8 @@ type LaptopOptions struct {
 	PairingCode          string
 	Operator             string
 	LocalSSHPort         int
+	LocalRDPPort         int
+	AllowReverseRDP      bool
 	Forwards             []config.PortForward
 	StateWriter          *routing.StateWriter
 	HeartbeatInterval    time.Duration
@@ -51,14 +53,16 @@ type LaptopClient struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu         sync.Mutex
-	session    *yamux.Session
-	ctrlStream net.Conn
-	resumeCred string
-	targetIP   string
-	status     string
-	listeners  []net.Listener
-	wg         sync.WaitGroup
+	mu              sync.Mutex
+	session         *yamux.Session
+	ctrlStream      net.Conn
+	resumeCred      string
+	targetIP        string
+	status          string
+	allowReverseRDP bool
+	activeRDPConns  map[io.Closer]struct{}
+	listeners       []net.Listener
+	wg              sync.WaitGroup
 }
 
 // NewLaptopClient validates the pairing code and prepares a LaptopClient.
@@ -72,6 +76,9 @@ func NewLaptopClient(opts LaptopOptions) (*LaptopClient, error) {
 	}
 	if opts.LocalSSHPort <= 0 {
 		opts.LocalSSHPort = config.DefaultLaptopSSHPort
+	}
+	if opts.LocalRDPPort <= 0 {
+		opts.LocalRDPPort = config.DefaultLaptopRDPPort
 	}
 	if len(opts.Forwards) == 0 {
 		opts.Forwards = config.DefaultLaptopConfig().Forwards
@@ -94,15 +101,52 @@ func NewLaptopClient(opts LaptopOptions) (*LaptopClient, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &LaptopClient{
-		opts:     opts,
-		token:    token,
-		fp80:     fp80,
-		relayIP:  relayIP,
-		operator: strings.TrimSpace(opts.Operator),
-		ctx:      ctx,
-		cancel:   cancel,
-		status:   routing.StatusOffline,
+		opts:            opts,
+		token:           token,
+		fp80:            fp80,
+		relayIP:         relayIP,
+		operator:        strings.TrimSpace(opts.Operator),
+		ctx:             ctx,
+		cancel:          cancel,
+		status:          routing.StatusOffline,
+		allowReverseRDP: opts.AllowReverseRDP,
+		activeRDPConns:  make(map[io.Closer]struct{}),
 	}, nil
+}
+
+// AllowReverseRDP returns the current runtime reverse RDP toggle state.
+func (c *LaptopClient) AllowReverseRDP() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.allowReverseRDP
+}
+
+// SetAllowReverseRDP updates the reverse RDP switch live without reconnecting.
+// When turned off, all currently open reverse RDP streams are closed immediately
+// without affecting SSH or forward streams. Server A is notified on the control stream.
+func (c *LaptopClient) SetAllowReverseRDP(enabled bool) {
+	c.mu.Lock()
+	c.allowReverseRDP = enabled
+	ctrl := c.ctrlStream
+	var toClose []io.Closer
+	if !enabled {
+		for conn := range c.activeRDPConns {
+			toClose = append(toClose, conn)
+		}
+		c.activeRDPConns = make(map[io.Closer]struct{})
+	}
+	c.mu.Unlock()
+
+	for _, conn := range toClose {
+		_ = conn.Close()
+	}
+	if ctrl != nil {
+		en := enabled
+		_ = protocol.WriteJSONLine(ctrl, protocol.ControlMessage{
+			Type:    protocol.CtrlTypeReverseRDPState,
+			Enabled: &en,
+		})
+	}
 }
 
 // Status returns (status, targetIP, relayIP).
@@ -303,13 +347,16 @@ func (c *LaptopClient) runOnce() (bool, error) {
 
 	c.mu.Lock()
 	resumeCred := c.resumeCred
+	curAllowRDP := c.allowReverseRDP
 	c.mu.Unlock()
 
 	if err := protocol.WriteJSONLine(ctrlStream, protocol.AuthRequest{
-		Token:            c.token,
-		ResumeCredential: resumeCred,
-		Operator:         c.operator,
-		Version:          protocol.ProtocolVersion,
+		Token:             c.token,
+		ResumeCredential:  resumeCred,
+		Operator:          c.operator,
+		Version:           protocol.ProtocolVersion,
+		Capabilities:      []string{protocol.CapReverseRDP},
+		ReverseRDPEnabled: curAllowRDP,
 	}); err != nil {
 		_ = sess.Close()
 		return false, err
@@ -426,14 +473,49 @@ func (c *LaptopClient) handleReverseStream(stream net.Conn) {
 		return
 	}
 
-	localAddr := fmt.Sprintf("127.0.0.1:%d", c.opts.LocalSSHPort)
+	var targetLocalPort int
+	isRDP := false
+	switch hdr.LocalPort {
+	case 22:
+		targetLocalPort = c.opts.LocalSSHPort
+	case 3389:
+		if !c.AllowReverseRDP() {
+			c.opts.Logger("rejected reverse RDP stream: allow_reverse_rdp is disabled")
+			return
+		}
+		targetLocalPort = c.opts.LocalRDPPort
+		isRDP = true
+	default:
+		c.opts.Logger("rejected reverse stream for disallowed local_port=%d", hdr.LocalPort)
+		return
+	}
+
+	localAddr := fmt.Sprintf("127.0.0.1:%d", targetLocalPort)
 	localConn, err := net.DialTimeout("tcp4", localAddr, 5*time.Second)
 	if err != nil {
-		c.opts.Logger("dial laptop SSH %s failed: %v", localAddr, err)
+		c.opts.Logger("dial laptop local %s failed: %v", localAddr, err)
 		return
 	}
 	defer localConn.Close()
 	EnableTCPKeepAlive(localConn)
+
+	if isRDP {
+		c.mu.Lock()
+		if !c.allowReverseRDP {
+			c.mu.Unlock()
+			c.opts.Logger("rejected reverse RDP stream: allow_reverse_rdp turned off during dial")
+			return
+		}
+		c.activeRDPConns[stream] = struct{}{}
+		c.activeRDPConns[localConn] = struct{}{}
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			delete(c.activeRDPConns, stream)
+			delete(c.activeRDPConns, localConn)
+			c.mu.Unlock()
+		}()
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)

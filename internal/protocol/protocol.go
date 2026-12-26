@@ -31,9 +31,12 @@ const (
 	DirReverse = "reverse"
 	DirForward = "forward"
 
-	CtrlTypeTargetChanged = "target_changed"
-	CtrlTypeDisconnect    = "disconnect"
-	CtrlTypeRelayShutdown = "relay_shutdown"
+	CtrlTypeTargetChanged   = "target_changed"
+	CtrlTypeDisconnect      = "disconnect"
+	CtrlTypeRelayShutdown   = "relay_shutdown"
+	CtrlTypeReverseRDPState = "reverse_rdp_state"
+
+	CapReverseRDP = "reverse_rdp"
 )
 
 // GenerateEphemeralCert creates a fresh in-memory ECDSA P-256 self-signed TLS certificate
@@ -132,10 +135,12 @@ func ConstantTimeEqual(a, b string) bool {
 
 // AuthRequest is sent on the first yamux stream after TLS fingerprint verification succeeds.
 type AuthRequest struct {
-	Token            string `json:"token"`
-	ResumeCredential string `json:"resume_credential,omitempty"`
-	Operator         string `json:"operator,omitempty"`
-	Version          string `json:"version"`
+	Token             string   `json:"token"`
+	ResumeCredential  string   `json:"resume_credential,omitempty"`
+	Operator          string   `json:"operator,omitempty"`
+	Version           string   `json:"version"`
+	Capabilities      []string `json:"capabilities,omitempty"`
+	ReverseRDPEnabled bool     `json:"reverse_rdp_enabled,omitempty"`
 }
 
 // AuthResponse is returned by relay-server on the first yamux stream.
@@ -154,6 +159,7 @@ type AuthResponse struct {
 type ControlMessage struct {
 	Type     string `json:"type"`
 	TargetIP string `json:"target_ip,omitempty"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 }
 
 // StreamHeader prefixes each yamux data stream.
@@ -172,13 +178,15 @@ type StreamReply struct {
 
 // RPCCommand is received on stdin in `tunnel-laptop --stdio-rpc` mode.
 type RPCCommand struct {
-	ID           string               `json:"id,omitempty"`
-	Method       string               `json:"method"` // connect | disconnect | status | shutdown
-	RelayAddress string               `json:"relay_address,omitempty"`
-	PairingCode  string               `json:"pairing_code,omitempty"`
-	Operator     string               `json:"operator,omitempty"`
-	LocalSSHPort int                  `json:"local_ssh_port,omitempty"`
-	Forwards     []config.PortForward `json:"forwards,omitempty"`
+	ID              string               `json:"id,omitempty"`
+	Method          string               `json:"method"` // connect | disconnect | status | shutdown | set_allow_reverse_rdp
+	RelayAddress    string               `json:"relay_address,omitempty"`
+	PairingCode     string               `json:"pairing_code,omitempty"`
+	Operator        string               `json:"operator,omitempty"`
+	LocalSSHPort    int                  `json:"local_ssh_port,omitempty"`
+	LocalRDPPort    int                  `json:"local_rdp_port,omitempty"`
+	AllowReverseRDP bool                 `json:"allow_reverse_rdp,omitempty"`
+	Forwards        []config.PortForward `json:"forwards,omitempty"`
 }
 
 // RPCEvent is emitted on stdout in `tunnel-laptop --stdio-rpc` mode.

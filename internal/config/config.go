@@ -19,10 +19,12 @@ import (
 const (
 	DefaultControlPort          = 7443
 	DefaultEntryPort            = 2200
+	DefaultRDPEntryPort         = 33890
 	DefaultDiscoveryPort        = 7444
 	DefaultLocalSSHPort         = 2222
 	DefaultLocalMySQLPort       = 13306
 	DefaultLaptopSSHPort        = 22
+	DefaultLaptopRDPPort        = 3389
 	DefaultIdleTimeout          = 2 * time.Hour
 	DefaultMaxConcurrentStreams = 32
 	DefaultReservedSSHStreams   = 4
@@ -41,6 +43,7 @@ type RelayConfig struct {
 	ControlBind         string `yaml:"control_bind"`
 	TargetIP            string `yaml:"target_ip"`
 	EntryPort           int    `yaml:"entry_port"`
+	RDPEntryPort        int    `yaml:"rdp_entry_port"` // 0 = disabled (default)
 	AllowedTargetPorts  []int  `yaml:"allowed_target_ports"`
 	IdleTimeout         string `yaml:"idle_timeout"`
 	MaxConcurrentStream int    `yaml:"max_concurrent_streams"`
@@ -57,6 +60,7 @@ type LaptopConfig struct {
 	RelayAddress string        `yaml:"relay_address"`
 	Operator     string        `yaml:"operator"`
 	LocalSSHPort int           `yaml:"local_ssh_port"`
+	LocalRDPPort int           `yaml:"local_rdp_port"`
 	Forwards     []PortForward `yaml:"forwards"`
 }
 
@@ -80,6 +84,7 @@ func DefaultRelayConfig() RelayConfig {
 func DefaultLaptopConfig() LaptopConfig {
 	return LaptopConfig{
 		LocalSSHPort: DefaultLaptopSSHPort,
+		LocalRDPPort: DefaultLaptopRDPPort,
 		Forwards: []PortForward{
 			{LocalPort: DefaultLocalSSHPort, TargetPort: 22},
 			{LocalPort: DefaultLocalMySQLPort, TargetPort: 3306},
@@ -131,6 +136,9 @@ func LoadRelayConfig(path string) (RelayConfig, bool, error) {
 	if cfg.EntryPort <= 0 {
 		cfg.EntryPort = DefaultEntryPort
 	}
+	if cfg.RDPEntryPort < 0 || cfg.RDPEntryPort > 65535 {
+		cfg.RDPEntryPort = 0
+	}
 	if len(cfg.AllowedTargetPorts) == 0 {
 		cfg.AllowedTargetPorts = []int{22, 3306}
 	}
@@ -175,6 +183,9 @@ func LoadLaptopConfig(path string) (LaptopConfig, bool, error) {
 	}
 	if cfg.LocalSSHPort <= 0 {
 		cfg.LocalSSHPort = DefaultLaptopSSHPort
+	}
+	if cfg.LocalRDPPort <= 0 {
+		cfg.LocalRDPPort = DefaultLaptopRDPPort
 	}
 	if len(cfg.Forwards) == 0 {
 		cfg.Forwards = DefaultLaptopConfig().Forwards

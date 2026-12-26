@@ -14,10 +14,12 @@ const INITIAL: TunnelSnapshot = {
   hasSavedPairingCode: false,
   engineReady: true,
   engineVersion: '',
-  requiredEngineVersion: '0.1.6',
+  requiredEngineVersion: '0.1.7',
   engineOutdated: false,
   enginePath: '',
   engineDir: '',
+  allowReverseRdp: false,
+  localRdpReady: null,
   forwards: [
     { local_port: 2222, target_port: 22 },
     { local_port: 13306, target_port: 3306 }
@@ -132,6 +134,17 @@ function App() {
   async function onRecheckEngine() {
     try {
       const next = await orca.plugin.request('tunnel.checkEngine')
+      setSnap(next)
+    } catch {
+      // ignore
+    }
+  }
+
+  async function onToggleReverseRdp() {
+    try {
+      const next = await orca.plugin.request('tunnel.setAllowReverseRdp', {
+        enabled: !snap.allowReverseRdp
+      })
       setSnap(next)
     } catch {
       // ignore
@@ -255,6 +268,27 @@ function App() {
                   </button>
                 </div>
               ))}
+            </div>
+
+            <div class="rdp-toggle-box">
+              <div class="rdp-toggle-row">
+                <div class="rdp-toggle-text">
+                  <span class="rdp-toggle-label">{m.reverseRdpLabel}</span>
+                  <span class="rdp-toggle-hint">{m.reverseRdpAutoResetHint}</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={snap.allowReverseRdp}
+                  class={`switch-btn ${snap.allowReverseRdp ? 'switch-on' : ''}`}
+                  onClick={onToggleReverseRdp}
+                >
+                  <span class="switch-knob" />
+                </button>
+              </div>
+              {snap.allowReverseRdp && snap.localRdpReady === false && (
+                <div class="rdp-warn">{m.localRdpNotListeningWarn}</div>
+              )}
             </div>
 
             <div class="actions">

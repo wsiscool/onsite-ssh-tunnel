@@ -678,6 +678,85 @@ input {
   color: var(--tn-warning);
 }
 
+/* Reverse RDP live toggle */
+.rdp-toggle-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--tn-radius-sm);
+  background: var(--tn-bg-input);
+  border: 1px solid var(--tn-border);
+}
+
+.rdp-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rdp-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.rdp-toggle-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tn-text);
+}
+
+.rdp-toggle-hint {
+  font-size: 10.5px;
+  color: var(--tn-text-dim);
+}
+
+.switch-btn {
+  position: relative;
+  width: 34px;
+  height: 19px;
+  border-radius: 999px;
+  border: 1px solid var(--tn-border-strong);
+  background: var(--tn-bg-hover);
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.switch-btn.switch-on {
+  background: var(--tn-accent);
+  border-color: var(--tn-accent);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.15s;
+}
+
+.switch-btn.switch-on .switch-knob {
+  transform: translateX(15px);
+}
+
+.rdp-warn {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--tn-warning);
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: var(--tn-warning-bg);
+  border: 1px solid var(--tn-warning-border);
+}
+
 /* Logs */
 .log-toggle-wrap {
   display: flex;

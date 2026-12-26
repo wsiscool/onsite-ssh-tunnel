@@ -8,7 +8,7 @@ A lightweight, encrypted, **bidirectional TCP/SSH tunnel** built for isolated ne
 
 - **Bidirectional Tunneling over a Single TLS 1.3 Link**
   - **Forward (Laptop → Target)**: Maps Target Host services (SSH/SFTP `:22`, MySQL `:3306`, or custom allowed ports) onto laptop loopback ports (`127.0.0.1:2222`, `127.0.0.1:13306`).
-  - **Reverse (Target → Laptop)**: Exposes a scoped entry port (`:2200`) on the Relay Server's intranet NIC so the Target Host can `ssh -p 2200 <laptop_user>@<relay_lan_ip>` directly back into the laptop without installing any agent on the Target Host.
+  - **Reverse (Target → Laptop)**: Exposes a scoped entry port (`:2200`) on the Relay Server's intranet NIC so the Target Host can `ssh -p 2200 <laptop_user>@<relay_lan_ip>` directly back into the laptop without installing any agent on the Target Host. Also supports **opt-in Reverse RDP (`mstsc`, `:33890 → Laptop 127.0.0.1:3389`)**, disabled by default on both ends.
 - **Zero Deployment on Target Host**: Reuses native OS OpenSSH and existing services on the Target Host.
 - **Strict Network & Session Isolation**:
   - Control channel (`:7443`) binds strictly to the selected direct-link IPv4 (never `0.0.0.0`).
@@ -56,9 +56,10 @@ A lightweight, encrypted, **bidirectional TCP/SSH tunnel** built for isolated ne
 3. Select the **direct-link NIC** (`control_bind`, laptop-facing IPv4; must be different from the NIC routing to `target_ip`).
 4. Note the ephemeral **4-digit pairing code** (e.g. `4829`) and the printed `ssh -p 2200` command.
 5. Useful console commands while running:
-   - `target <ipv4>` — switch Target Host on the fly (drains old streams, rebinds `:2200` if NIC changes, notifies laptop).
+   - `target <ipv4>` — switch Target Host on the fly (drains old streams, rebinds `:2200` / RDP entry if NIC changes, notifies laptop).
+   - `rdp on` / `rdp off` — enable or disable the optional reverse RDP entry (`:33890`) at runtime and persist to `config.yaml`.
    - `firewall` — re-audit Windows Firewall rules.
-   - `status` — show current session, target, bind addresses, and active pairing code.
+   - `status` — show current session, target, bind addresses, RDP status, and active pairing code.
    - `quit` — gracefully shut down (notifies the laptop to return to Offline immediately).
 
 ### 2. Configure Windows Firewall on the Relay Server
@@ -71,6 +72,8 @@ A lightweight, encrypted, **bidirectional TCP/SSH tunnel** built for isolated ne
 # Add inbound rules (addresses are pre-filled by relay-server.exe on startup)
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <CONTROL_BIND_IP> -LocalPort 7443
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
+# Only when reverse RDP (`rdp on` / `rdp_entry_port: 33890`) is enabled:
+New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-33890' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 33890
 # Only when discovery is enabled:
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
@@ -108,6 +111,20 @@ Once connected:
   ssh -p 2200 <laptop_user>@<RELAY_ENTRY_BIND_IP>
   ```
   Only connections originating from the active `target_ip` are accepted; all other source IPs are rejected immediately.
+
+- **Optional Reverse RDP / `mstsc` (Target Host → Laptop, disabled by default on both ends)**:
+  1. On the Relay Server console, run `rdp on` (or set `rdp_entry_port: 33890` in `config.yaml`) and add the printed `SSH-Tunnel-RDP-33890` firewall rule.
+  2. On the Laptop (Orca plugin panel), toggle **Allow Reverse RDP (mstsc)** on (takes effect immediately without reconnecting; **auto-resets to off on disconnect**).
+  3. On the Target Host, connect with Windows Remote Desktop:
+     ```powershell
+     mstsc /v:<RELAY_ENTRY_BIND_IP>:33890
+     ```
+  - **Prerequisites & Notes**:
+    - The Laptop must run **Windows 11 Pro / Enterprise** with **Remote Desktop** enabled (Windows Home does not include the RDP server; reverse SSH `:2200` still works on Home).
+    - Signing in via `mstsc` requires the Laptop's **Windows account password** (if using a Microsoft account, enter your **Microsoft account password** — PIN and Windows Hello are not supported over RDP).
+    - While an `mstsc` session is active, the Laptop's physical screen locks automatically; the first `mstsc` connection on the Target Host prompts a self-signed certificate warning, which is normal.
+  - **Laptop Firewall Hardening (External Wi-Fi Safety)**:
+    - Because `tunnel-laptop.exe` only dials `127.0.0.1:22` and `127.0.0.1:3389` (Windows Firewall never blocks loopback traffic), you can safely **disable** the `OpenSSH-Server-In-TCP` and `Remote Desktop` inbound firewall rules on the Laptop so ports `22` and `3389` are never exposed on external Wi-Fi networks.
 
 ---
 

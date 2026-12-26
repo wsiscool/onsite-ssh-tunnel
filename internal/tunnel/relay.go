@@ -21,6 +21,7 @@ import (
 type RelayOptions struct {
 	ControlAddr        string
 	EntryAddr          string
+	RDPEntryAddr       string // Optional reverse RDP entry bind address (empty = disabled)
 	AllowedTargetPorts []int
 	TargetController   *routing.TargetController
 	IdleTracker        *routing.IdleTracker
@@ -62,20 +63,27 @@ type RelayServer struct {
 
 	ctrlLn net.Listener
 
-	entryMu     sync.Mutex
-	entryLn     net.Listener
-	entryBindIP string
-	entryPort   int
+	entryMu      sync.Mutex
+	entryLn      net.Listener
+	entryBindIP  string
+	entryPort    int
+	rdpEntryLn   net.Listener
+	rdpEntryPort int
 
-	mu                 sync.Mutex
-	token              string
-	pairingCode        string
-	globalAuthFailures int
-	activeSession      *yamux.Session
-	activeCtrlStream   net.Conn
-	activeResumeCred   string
-	activeOperator     string
-	activeSessionID    uint64
+	rdpConnsMu     sync.Mutex
+	activeRDPConns map[io.Closer]struct{}
+
+	mu                      sync.Mutex
+	token                   string
+	pairingCode             string
+	globalAuthFailures      int
+	activeSession           *yamux.Session
+	activeCtrlStream        net.Conn
+	activeResumeCred        string
+	activeOperator          string
+	activeCaps              map[string]bool
+	activeReverseRDPEnabled bool
+	activeSessionID         uint64
 }
 
 // NewRelayServer creates a RelayServer with a freshly generated ephemeral TLS cert and pairing code.
@@ -135,6 +143,7 @@ func NewRelayServer(opts RelayOptions) (*RelayServer, error) {
 		quota:                 NewStreamQuota(opts.MaxStreams, opts.ReservedSSHStreams),
 		bwLimiter:             NewBandwidthLimiter(opts.MaxBandwidthMBPerS),
 		hostname:              hn,
+		activeRDPConns:        make(map[io.Closer]struct{}),
 		ctx:                   ctx,
 		cancel:                cancel,
 	}, nil
@@ -170,6 +179,36 @@ func (s *RelayServer) EntryBindIP() string {
 	s.entryMu.Lock()
 	defer s.entryMu.Unlock()
 	return s.entryBindIP
+}
+
+// RDPEntryAddr returns the bound reverse RDP entry listener address, or "" if disabled.
+func (s *RelayServer) RDPEntryAddr() string {
+	s.entryMu.Lock()
+	defer s.entryMu.Unlock()
+	if s.rdpEntryLn == nil {
+		return ""
+	}
+	return s.rdpEntryLn.Addr().String()
+}
+
+// RDPEntryPort returns the active reverse RDP entry port, or 0 if disabled.
+func (s *RelayServer) RDPEntryPort() int {
+	s.entryMu.Lock()
+	defer s.entryMu.Unlock()
+	if s.rdpEntryLn == nil {
+		return 0
+	}
+	return s.rdpEntryPort
+}
+
+// RDPSessionState returns (laptopSupportsReverseRDP, laptopReverseRDPEnabled) for the active session.
+func (s *RelayServer) RDPSessionState() (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeSession == nil || s.activeSession.IsClosed() {
+		return false, false
+	}
+	return s.activeCaps[protocol.CapReverseRDP], s.activeReverseRDPEnabled
 }
 
 // SessionStatus returns (laptopOnline, operatorName, currentTargetIP).
@@ -212,8 +251,112 @@ func (s *RelayServer) Start() error {
 	s.entryMu.Unlock()
 
 	go s.acceptControlLoop()
-	go s.acceptEntryLoop(entryLn)
+	go s.acceptEntryLoop(entryLn, 22)
+
+	if strings.TrimSpace(s.opts.RDPEntryAddr) != "" {
+		rdpLn, err := net.Listen("tcp4", s.opts.RDPEntryAddr)
+		if err != nil {
+			_ = s.ctrlLn.Close()
+			_ = entryLn.Close()
+			return fmt.Errorf("listen rdp entry %s: %w", s.opts.RDPEntryAddr, err)
+		}
+		s.entryMu.Lock()
+		s.rdpEntryLn = rdpLn
+		if addr, ok := rdpLn.Addr().(*net.TCPAddr); ok {
+			s.rdpEntryPort = addr.Port
+		}
+		s.entryMu.Unlock()
+		go s.acceptEntryLoop(rdpLn, 3389)
+	}
 	return nil
+}
+
+// EnableRDPEntry dynamically starts (or re-ports) the reverse RDP entry listener on the current entryBindIP.
+func (s *RelayServer) EnableRDPEntry(port int) error {
+	if port <= 0 || port > 65535 {
+		return fmt.Errorf("invalid rdp_entry_port %d", port)
+	}
+	s.entryMu.Lock()
+	defer s.entryMu.Unlock()
+
+	if s.entryBindIP == "" {
+		return errors.New("relay server is not started")
+	}
+	if s.rdpEntryLn != nil && s.rdpEntryPort == port {
+		return nil
+	}
+	if s.rdpEntryLn != nil {
+		_ = s.rdpEntryLn.Close()
+		s.rdpEntryLn = nil
+		s.rdpEntryPort = 0
+	}
+	addr := fmt.Sprintf("%s:%d", s.entryBindIP, port)
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return fmt.Errorf("listen rdp entry %s: %w", addr, err)
+	}
+	s.rdpEntryLn = ln
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		s.rdpEntryPort = tcpAddr.Port
+	} else {
+		s.rdpEntryPort = port
+	}
+	s.opts.Logger("reverse RDP entry enabled on %s", ln.Addr().String())
+	go s.acceptEntryLoop(ln, 3389)
+	return nil
+}
+
+// DisableRDPEntry dynamically stops the reverse RDP entry listener and closes active RDP streams
+// without disrupting SSH or forward streams.
+func (s *RelayServer) DisableRDPEntry() error {
+	s.entryMu.Lock()
+	ln := s.rdpEntryLn
+	s.rdpEntryLn = nil
+	s.rdpEntryPort = 0
+	s.entryMu.Unlock()
+
+	if ln != nil {
+		_ = ln.Close()
+		s.opts.Logger("reverse RDP entry disabled")
+	}
+	s.closeActiveRDPConns()
+	return nil
+}
+
+func (s *RelayServer) trackRDPConns(c1, c2 io.Closer) {
+	s.rdpConnsMu.Lock()
+	if c1 != nil {
+		s.activeRDPConns[c1] = struct{}{}
+	}
+	if c2 != nil {
+		s.activeRDPConns[c2] = struct{}{}
+	}
+	s.rdpConnsMu.Unlock()
+}
+
+func (s *RelayServer) untrackRDPConns(c1, c2 io.Closer) {
+	s.rdpConnsMu.Lock()
+	if c1 != nil {
+		delete(s.activeRDPConns, c1)
+	}
+	if c2 != nil {
+		delete(s.activeRDPConns, c2)
+	}
+	s.rdpConnsMu.Unlock()
+}
+
+func (s *RelayServer) closeActiveRDPConns() {
+	s.rdpConnsMu.Lock()
+	conns := make([]io.Closer, 0, len(s.activeRDPConns))
+	for c := range s.activeRDPConns {
+		conns = append(conns, c)
+	}
+	s.activeRDPConns = make(map[io.Closer]struct{})
+	s.rdpConnsMu.Unlock()
+
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // Close shuts down all listeners and active sessions cleanly.
@@ -228,7 +371,13 @@ func (s *RelayServer) Close() error {
 		_ = s.entryLn.Close()
 		s.entryLn = nil
 	}
+	if s.rdpEntryLn != nil {
+		_ = s.rdpEntryLn.Close()
+		s.rdpEntryLn = nil
+		s.rdpEntryPort = 0
+	}
 	s.entryMu.Unlock()
+	s.closeActiveRDPConns()
 	s.mu.Lock()
 	sess := s.activeSession
 	ctrl := s.activeCtrlStream
@@ -236,6 +385,8 @@ func (s *RelayServer) Close() error {
 	s.activeCtrlStream = nil
 	s.activeResumeCred = ""
 	s.activeOperator = ""
+	s.activeCaps = nil
+	s.activeReverseRDPEnabled = false
 	s.mu.Unlock()
 	if ctrl != nil {
 		_ = ctrl.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
@@ -301,25 +452,67 @@ func (s *RelayServer) rebindEntryIfNeeded(newBindIP string) error {
 	oldBindIP := s.entryBindIP
 	port := s.entryPort
 	oldLn := s.entryLn
+	oldRDPLn := s.rdpEntryLn
+	rdpPort := s.rdpEntryPort
 
 	_ = oldLn.Close()
+	if oldRDPLn != nil {
+		_ = oldRDPLn.Close()
+	}
+
 	newAddr := fmt.Sprintf("%s:%d", newBindIP, port)
 	newLn, err := net.Listen("tcp4", newAddr)
 	if err != nil {
-		// Best-effort restore of previous listener so the old target remains reachable.
+		// Best-effort restore of previous listeners so the old target remains reachable.
 		if restored, rerr := net.Listen("tcp4", fmt.Sprintf("%s:%d", oldBindIP, port)); rerr == nil {
 			s.entryLn = restored
-			go s.acceptEntryLoop(restored)
+			go s.acceptEntryLoop(restored, 22)
 		} else {
 			s.entryLn = nil
 		}
+		if oldRDPLn != nil && rdpPort > 0 {
+			if restoredRDP, rerr := net.Listen("tcp4", fmt.Sprintf("%s:%d", oldBindIP, rdpPort)); rerr == nil {
+				s.rdpEntryLn = restoredRDP
+				go s.acceptEntryLoop(restoredRDP, 3389)
+			} else {
+				s.rdpEntryLn = nil
+			}
+		}
 		return fmt.Errorf("rebind entry listener to %s: %w", newAddr, err)
+	}
+
+	var newRDPLn net.Listener
+	if oldRDPLn != nil && rdpPort > 0 {
+		newRDPAddr := fmt.Sprintf("%s:%d", newBindIP, rdpPort)
+		var rerr error
+		newRDPLn, rerr = net.Listen("tcp4", newRDPAddr)
+		if rerr != nil {
+			_ = newLn.Close()
+			if restored, err2 := net.Listen("tcp4", fmt.Sprintf("%s:%d", oldBindIP, port)); err2 == nil {
+				s.entryLn = restored
+				go s.acceptEntryLoop(restored, 22)
+			} else {
+				s.entryLn = nil
+			}
+			if restoredRDP, err2 := net.Listen("tcp4", fmt.Sprintf("%s:%d", oldBindIP, rdpPort)); err2 == nil {
+				s.rdpEntryLn = restoredRDP
+				go s.acceptEntryLoop(restoredRDP, 3389)
+			} else {
+				s.rdpEntryLn = nil
+			}
+			return fmt.Errorf("rebind rdp entry listener to %s: %w", newRDPAddr, rerr)
+		}
 	}
 
 	s.entryLn = newLn
 	s.entryBindIP = newBindIP
 	s.opts.Logger("entry listener rebound from %s:%d to %s:%d", oldBindIP, port, newBindIP, port)
-	go s.acceptEntryLoop(newLn)
+	go s.acceptEntryLoop(newLn, 22)
+	if newRDPLn != nil {
+		s.rdpEntryLn = newRDPLn
+		s.opts.Logger("rdp entry listener rebound from %s:%d to %s:%d", oldBindIP, rdpPort, newBindIP, rdpPort)
+		go s.acceptEntryLoop(newRDPLn, 3389)
+	}
 	return nil
 }
 
@@ -434,12 +627,19 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 		}
 	}
 
+	caps := make(map[string]bool, len(req.Capabilities))
+	for _, capName := range req.Capabilities {
+		caps[strings.TrimSpace(capName)] = true
+	}
+
 	s.activeSessionID++
 	myID = s.activeSessionID
 	s.activeSession = sess
 	s.activeCtrlStream = ctrlStream
 	s.activeResumeCred = resumeCred
 	s.activeOperator = operator
+	s.activeCaps = caps
+	s.activeReverseRDPEnabled = req.ReverseRDPEnabled
 	s.mu.Unlock()
 
 	if oldSess != nil {
@@ -481,6 +681,14 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 				s.opts.Logger("laptop explicitly disconnected (operator=%s)", operator)
 				_ = sess.Close()
 				return
+			}
+			if msg.Type == protocol.CtrlTypeReverseRDPState && msg.Enabled != nil {
+				s.mu.Lock()
+				if s.activeSessionID == myID {
+					s.activeReverseRDPEnabled = *msg.Enabled
+				}
+				s.mu.Unlock()
+				s.opts.Logger("laptop updated reverse_rdp_enabled=%v (operator=%s)", *msg.Enabled, operator)
 			}
 		}
 	}()
@@ -535,6 +743,8 @@ func (s *RelayServer) releaseSession(id uint64, notify bool) {
 	s.activeCtrlStream = nil
 	s.activeResumeCred = ""
 	s.activeOperator = ""
+	s.activeCaps = nil
+	s.activeReverseRDPEnabled = false
 	s.mu.Unlock()
 
 	if sess != nil {
@@ -598,7 +808,7 @@ func (s *RelayServer) handleForwardStream(stream net.Conn) {
 	s.proxyBidirectional(stream, remote)
 }
 
-func (s *RelayServer) acceptEntryLoop(ln net.Listener) {
+func (s *RelayServer) acceptEntryLoop(ln net.Listener, localPort int) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -608,7 +818,7 @@ func (s *RelayServer) acceptEntryLoop(ln net.Listener) {
 			sleepCtx(s.ctx, 50*time.Millisecond)
 			continue
 		}
-		go s.handleEntryConn(conn)
+		go s.handleEntryConn(conn, localPort)
 	}
 }
 
@@ -621,28 +831,41 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-func (s *RelayServer) handleEntryConn(conn net.Conn) {
+func (s *RelayServer) handleEntryConn(conn net.Conn, localPort int) {
 	defer conn.Close()
 	EnableTCPKeepAlive(conn)
 
 	srcIP := extractIP(conn.RemoteAddr())
 	expectedTarget := s.opts.TargetController.Current()
 	if srcIP != expectedTarget {
-		s.opts.Logger("entry rejected: source IP %s != target_ip %s", srcIP, expectedTarget)
+		s.opts.Logger("entry(port=%d) rejected: source IP %s != target_ip %s", localPort, srcIP, expectedTarget)
 		return
 	}
 
 	s.mu.Lock()
 	sess := s.activeSession
+	hasRDPCap := s.activeCaps[protocol.CapReverseRDP]
+	rdpEnabled := s.activeReverseRDPEnabled
 	s.mu.Unlock()
 	if sess == nil || sess.IsClosed() {
-		s.opts.Logger("entry rejected from %s: no laptop bound", srcIP)
+		s.opts.Logger("entry(port=%d) rejected from %s: no laptop bound", localPort, srcIP)
 		return
+	}
+
+	if localPort == 3389 {
+		if !hasRDPCap {
+			s.opts.Logger("entry(rdp) rejected from %s: laptop version too old, reverse RDP unsupported / 笔记本版本过旧，不支持远程桌面", srcIP)
+			return
+		}
+		if !rdpEnabled {
+			s.opts.Logger("entry(rdp) rejected from %s: laptop has reverse RDP disabled / 笔记本未开启远程桌面开关", srcIP)
+			return
+		}
 	}
 
 	stream, err := sess.Open()
 	if err != nil {
-		s.opts.Logger("entry open stream failed: %v", err)
+		s.opts.Logger("entry(port=%d) open stream failed: %v", localPort, err)
 		return
 	}
 	defer stream.Close()
@@ -652,15 +875,20 @@ func (s *RelayServer) handleEntryConn(conn net.Conn) {
 	}
 
 	if err := s.quota.AcquireReverse(conn, stream); err != nil {
-		s.opts.Logger("entry rejected from %s: %v", srcIP, err)
+		s.opts.Logger("entry(port=%d) rejected from %s: %v", localPort, srcIP, err)
 		return
 	}
 	defer s.quota.ReleaseReverse(conn, stream)
 
 	// Re-check target_ip after acquiring quota so connections from an old target never leak past SwitchTarget.
 	if current := s.opts.TargetController.Current(); current != expectedTarget {
-		s.opts.Logger("entry rejected from %s: target changed to %s", srcIP, current)
+		s.opts.Logger("entry(port=%d) rejected from %s: target changed to %s", localPort, srcIP, current)
 		return
+	}
+
+	if localPort == 3389 {
+		s.trackRDPConns(conn, stream)
+		defer s.untrackRDPConns(conn, stream)
 	}
 
 	if s.opts.IdleTracker != nil {
@@ -670,7 +898,7 @@ func (s *RelayServer) handleEntryConn(conn net.Conn) {
 
 	if err := protocol.WriteJSONLine(stream, protocol.StreamHeader{
 		Dir:       protocol.DirReverse,
-		LocalPort: 22,
+		LocalPort: localPort,
 	}); err != nil {
 		return
 	}

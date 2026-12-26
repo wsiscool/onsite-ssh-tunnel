@@ -20,6 +20,8 @@ export type TunnelSnapshot = {
   engineOutdated: boolean
   enginePath: string
   engineDir: string
+  allowReverseRdp: boolean
+  localRdpReady: boolean | null
   forwards: PortForward[]
   errorCode: string
   errorMessage: string
@@ -64,6 +66,10 @@ declare module 'orca' {
     }
     'tunnel.setLanguage': {
       input: SetLanguageInput
+      output: TunnelSnapshot
+    }
+    'tunnel.setAllowReverseRdp': {
+      input: { enabled: boolean }
       output: TunnelSnapshot
     }
     'tunnel.checkEngine': {

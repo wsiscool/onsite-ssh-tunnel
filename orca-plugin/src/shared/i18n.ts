@@ -58,6 +58,11 @@ export interface Messages {
   reconnectingSubtitle: string
   relayShutdownError: string
   reconnectTimeoutError: string
+  reverseRdpLabel: string
+  reverseRdpAutoResetHint: string
+  localRdpNotListeningWarn: string
+  reverseRdpEnabledLog: string
+  reverseRdpDisabledLog: string
   activeTargetTitle: string
   activeTargetHint: string
   notConnected: string
@@ -133,6 +138,12 @@ const EN: Messages = {
     'Will recover automatically if the cable is plugged back in. Click below to cancel if the relay server was closed.',
   relayShutdownError: 'Relay server was closed. Tunnel disconnected.',
   reconnectTimeoutError: 'Relay server is unreachable. Stopped reconnecting automatically.',
+  reverseRdpLabel: 'Allow Reverse RDP (mstsc)',
+  reverseRdpAutoResetHint: 'Auto-resets to off on disconnect',
+  localRdpNotListeningWarn:
+    'Remote Desktop is not listening on this laptop (requires Windows 11 Pro with Remote Desktop enabled).',
+  reverseRdpEnabledLog: 'Reverse RDP enabled for current session (auto-resets on disconnect).',
+  reverseRdpDisabledLog: 'Reverse RDP disabled (active RDP sessions closed).',
   activeTargetTitle: 'Active Target Server',
   activeTargetHint: 'Read-only · switch on relay console',
   notConnected: 'Not connected',
@@ -207,6 +218,11 @@ const ZH: Messages = {
   reconnectingSubtitle: '网线插回后会自动恢复；如已关闭中转机，点击下方按钮取消重连。',
   relayShutdownError: '中转服务器已关闭，隧道已断开。',
   reconnectTimeoutError: '中转服务器无响应，已自动停止重连。',
+  reverseRdpLabel: '允许目标机远程桌面到本机',
+  reverseRdpAutoResetHint: '断开后自动关闭',
+  localRdpNotListeningWarn: '本机未开启远程桌面（需要 Win11 专业版）',
+  reverseRdpEnabledLog: '已开启反向远程桌面（断开后自动关闭）。',
+  reverseRdpDisabledLog: '已关闭反向远程桌面（已断开现有远程桌面会话）。',
   activeTargetTitle: '当前目标服务器',
   activeTargetHint: '只读 · 在中转服务器控制台切换',
   notConnected: '未连接',

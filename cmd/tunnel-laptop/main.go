@@ -19,8 +19,8 @@ import (
 	"ssh-tunneling/internal/tunnel"
 )
 
-// version can be overridden at build time via -ldflags "-X main.version=0.1.6".
-var version = "0.1.6"
+// version can be overridden at build time via -ldflags "-X main.version=0.1.7".
+var version = "0.1.7"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print engine version and exit")
@@ -94,13 +94,15 @@ func runStdioRPC(statePath string) {
 				fwds = config.DefaultLaptopConfig().Forwards
 			}
 			c, err := tunnel.NewLaptopClient(tunnel.LaptopOptions{
-				RelayAddress: cmd.RelayAddress,
-				PairingCode:  cmd.PairingCode,
-				Operator:     cmd.Operator,
-				LocalSSHPort: cmd.LocalSSHPort,
-				Forwards:     fwds,
-				StateWriter:  routing.NewStateWriter(statePath),
-				OnEvent:      emit,
+				RelayAddress:    cmd.RelayAddress,
+				PairingCode:     cmd.PairingCode,
+				Operator:        cmd.Operator,
+				LocalSSHPort:    cmd.LocalSSHPort,
+				LocalRDPPort:    cmd.LocalRDPPort,
+				AllowReverseRDP: false, // Always starts disabled on each new connection
+				Forwards:        fwds,
+				StateWriter:     routing.NewStateWriter(statePath),
+				OnEvent:         emit,
 			})
 			if err != nil {
 				emit(protocol.RPCEvent{Type: "response", ID: cmd.ID, OK: false, Error: err.Error()})
@@ -113,6 +115,15 @@ func runStdioRPC(statePath string) {
 			clientMu.Lock()
 			client = c
 			clientMu.Unlock()
+			emit(protocol.RPCEvent{Type: "response", ID: cmd.ID, OK: true})
+
+		case "set_allow_reverse_rdp":
+			clientMu.Lock()
+			c := client
+			clientMu.Unlock()
+			if c != nil {
+				c.SetAllowReverseRDP(cmd.AllowReverseRDP)
+			}
 			emit(protocol.RPCEvent{Type: "response", ID: cmd.ID, OK: true})
 
 		case "disconnect":
@@ -197,12 +208,14 @@ func runStandalone(cfgPath, statePath string) {
 	pairingCode := strings.TrimSpace(reader.Text())
 
 	client, err := tunnel.NewLaptopClient(tunnel.LaptopOptions{
-		RelayAddress: cfg.RelayAddress,
-		PairingCode:  pairingCode,
-		Operator:     cfg.Operator,
-		LocalSSHPort: cfg.LocalSSHPort,
-		Forwards:     cfg.Forwards,
-		StateWriter:  routing.NewStateWriter(statePath),
+		RelayAddress:    cfg.RelayAddress,
+		PairingCode:     pairingCode,
+		Operator:        cfg.Operator,
+		LocalSSHPort:    cfg.LocalSSHPort,
+		LocalRDPPort:    cfg.LocalRDPPort,
+		AllowReverseRDP: false, // Always starts disabled; toggle via `rdp on` / `rdp off`
+		Forwards:        cfg.Forwards,
+		StateWriter:     routing.NewStateWriter(statePath),
 		OnEvent: func(ev protocol.RPCEvent) {
 			switch ev.Type {
 			case "state":
@@ -228,7 +241,7 @@ func runStandalone(cfgPath, statePath string) {
 	for _, f := range cfg.Forwards {
 		fmt.Printf("  127.0.0.1:%d -> 目标服务器 / Target:%d\n", f.LocalPort, f.TargetPort)
 	}
-	fmt.Println("命令 / Commands: status | help | quit（目标 IP 为只读，请在服务端控制台切换）")
+	fmt.Println("命令 / Commands: rdp on|off | status | help | quit（目标 IP 为只读，请在服务端控制台切换）")
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -239,11 +252,17 @@ func runStandalone(cfgPath, statePath string) {
 		for reader.Scan() {
 			switch strings.ToLower(strings.TrimSpace(reader.Text())) {
 			case "":
+			case "rdp on":
+				client.SetAllowReverseRDP(true)
+				fmt.Println("已开启反向 RDP（断开后自动关闭） / Reverse RDP enabled (auto-resets on disconnect).")
+			case "rdp off":
+				client.SetAllowReverseRDP(false)
+				fmt.Println("已关闭反向 RDP 并断开现有远程桌面 / Reverse RDP disabled (active RDP streams closed).")
 			case "status":
 				st, target, relayIP := client.Status()
-				fmt.Printf("状态/status=%s 目标/target_ip=%s 中转/relay_ip=%s\n", st, target, relayIP)
+				fmt.Printf("状态/status=%s 目标/target_ip=%s 中转/relay_ip=%s allow_reverse_rdp=%v\n", st, target, relayIP, client.AllowReverseRDP())
 			case "help":
-				fmt.Println("命令 / Commands: status | help | quit")
+				fmt.Println("命令 / Commands: rdp on|off | status | help | quit")
 			case "quit", "exit":
 				return
 			default:

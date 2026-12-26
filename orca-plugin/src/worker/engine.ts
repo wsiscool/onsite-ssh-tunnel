@@ -12,6 +12,7 @@ export interface EngineConnectParams {
 
 export interface TunnelEngine {
   connect(params: EngineConnectParams): void
+  setAllowReverseRdp(enabled: boolean): void
   stop(): Promise<void>
 }
 
@@ -132,10 +133,20 @@ export class TunnelEngineManager implements TunnelEngine {
       pairing_code: params.pairingCode,
       operator: params.operator,
       local_ssh_port: params.localSshPort ?? 22,
+      local_rdp_port: 3389,
+      allow_reverse_rdp: false,
       forwards: params.forwards ?? [
         { local_port: 2222, target_port: 22 },
         { local_port: 13306, target_port: 3306 }
       ]
+    })
+  }
+
+  setAllowReverseRdp(enabled: boolean): void {
+    if (!this.isRunning()) return
+    this.sendCommand({
+      method: 'set_allow_reverse_rdp',
+      allow_reverse_rdp: Boolean(enabled)
     })
   }
 
