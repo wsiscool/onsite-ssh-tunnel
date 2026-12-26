@@ -112,9 +112,9 @@ Once connected:
   ```
   Only connections originating from the active `target_ip` are accepted; all other source IPs are rejected immediately.
 
-- **Optional Reverse RDP / `mstsc` (Target Host → Laptop, disabled by default on both ends)**:
-  1. On the Relay Server console, run `rdp on` (or set `rdp_entry_port: 33890` in `config.yaml`) and add the printed `SSH-Tunnel-RDP-33890` firewall rule.
-  2. On the Laptop (Orca plugin panel), toggle **Allow Reverse RDP (mstsc)** on (takes effect immediately without reconnecting; **auto-resets to off on disconnect**).
+- **Optional Reverse RDP / `mstsc` (Target Host → Laptop, controlled directly from the Orca plugin toggle)**:
+  1. Ensure the `SSH-Tunnel-RDP-33890` firewall rule printed by `relay-server.exe` has been added once on the Relay Server.
+  2. On the Laptop (Orca plugin panel), toggle **Allow Reverse RDP (mstsc)** on — the Relay Server automatically opens `:33890` when toggled on and closes it when toggled off or disconnected (no console command needed; **auto-resets to off on disconnect**).
   3. On the Target Host, connect with Windows Remote Desktop:
      ```powershell
      mstsc /v:<RELAY_ENTRY_BIND_IP>:33890

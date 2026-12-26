@@ -21,7 +21,9 @@ import (
 type RelayOptions struct {
 	ControlAddr        string
 	EntryAddr          string
-	RDPEntryAddr       string // Optional reverse RDP entry bind address (empty = disabled)
+	RDPEntryAddr       string // Optional static reverse RDP entry bind address (empty = disabled unless AutoRDPEntryPort > 0)
+	AutoRDPEntryPort   int    // When > 0 and RDPEntryAddr == "", automatically start/stop reverse RDP listener following laptop toggle
+	OnRDPAutoChange    func(enabled bool, addr string)
 	AllowedTargetPorts []int
 	TargetController   *routing.TargetController
 	IdleTracker        *routing.IdleTracker
@@ -669,6 +671,14 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 		s.opts.OnSessionChange(true, operator)
 	}
 
+	if s.opts.AutoRDPEntryPort > 0 && caps[protocol.CapReverseRDP] && req.ReverseRDPEnabled {
+		if err := s.EnableRDPEntry(s.opts.AutoRDPEntryPort); err != nil {
+			s.opts.Logger("auto-enable reverse RDP on port %d failed: %v", s.opts.AutoRDPEntryPort, err)
+		} else if s.opts.OnRDPAutoChange != nil {
+			s.opts.OnRDPAutoChange(true, s.RDPEntryAddr())
+		}
+	}
+
 	// Monitor control stream for explicit disconnect or EOF.
 	go func() {
 		defer s.releaseSession(myID, true)
@@ -683,12 +693,28 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 				return
 			}
 			if msg.Type == protocol.CtrlTypeReverseRDPState && msg.Enabled != nil {
+				en := *msg.Enabled
 				s.mu.Lock()
-				if s.activeSessionID == myID {
-					s.activeReverseRDPEnabled = *msg.Enabled
+				isCurrent := s.activeSessionID == myID
+				if isCurrent {
+					s.activeReverseRDPEnabled = en
 				}
 				s.mu.Unlock()
-				s.opts.Logger("laptop updated reverse_rdp_enabled=%v (operator=%s)", *msg.Enabled, operator)
+				s.opts.Logger("laptop updated reverse_rdp_enabled=%v (operator=%s)", en, operator)
+				if isCurrent && s.opts.AutoRDPEntryPort > 0 && strings.TrimSpace(s.opts.RDPEntryAddr) == "" {
+					if en {
+						if err := s.EnableRDPEntry(s.opts.AutoRDPEntryPort); err != nil {
+							s.opts.Logger("auto-enable reverse RDP on port %d failed: %v", s.opts.AutoRDPEntryPort, err)
+						} else if s.opts.OnRDPAutoChange != nil {
+							s.opts.OnRDPAutoChange(true, s.RDPEntryAddr())
+						}
+					} else {
+						_ = s.DisableRDPEntry()
+						if s.opts.OnRDPAutoChange != nil {
+							s.opts.OnRDPAutoChange(false, "")
+						}
+					}
+				}
 			}
 		}
 	}()
@@ -749,6 +775,12 @@ func (s *RelayServer) releaseSession(id uint64, notify bool) {
 
 	if sess != nil {
 		_ = sess.Close()
+	}
+	if s.opts.AutoRDPEntryPort > 0 && strings.TrimSpace(s.opts.RDPEntryAddr) == "" && s.RDPEntryPort() > 0 {
+		_ = s.DisableRDPEntry()
+		if s.opts.OnRDPAutoChange != nil {
+			s.opts.OnRDPAutoChange(false, "")
+		}
 	}
 	if notify && s.opts.OnSessionChange != nil {
 		s.opts.OnSessionChange(false, "")

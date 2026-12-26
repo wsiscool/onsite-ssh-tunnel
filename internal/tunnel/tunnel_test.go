@@ -1266,3 +1266,100 @@ func TestLaptopRejectsDisallowedReversePortAndNonTargetRDPEntry(t *testing.T) {
 		t.Fatalf("expected source IP rejection log on RDP entry, got:\n%s", joined)
 	}
 }
+
+func TestAutoRDPEntryFollowsLaptopToggleAndDisconnect(t *testing.T) {
+	rdpEcho, localRDPPort := startEchoServer(t, "AUTO-RDP:")
+	defer rdpEcho.Close()
+
+	autoPort := freePort(t)
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:      "127.0.0.1:0",
+		EntryAddr:        "127.0.0.1:0",
+		AutoRDPEntryPort: autoPort,
+		TargetController: targetCtrl,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	// Before laptop toggles RDP on, RDP entry port is NOT listening.
+	if relay.RDPEntryAddr() != "" {
+		t.Fatalf("expected no RDP listener before laptop toggle, got %q", relay.RDPEntryAddr())
+	}
+
+	client, err := NewLaptopClient(LaptopOptions{
+		RelayAddress: relay.ControlAddr(),
+		PairingCode:  relay.PairingCode(),
+		LocalRDPPort: localRDPPort,
+		Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+		StateWriter:  routing.NewStateWriter(filepath.Join(t.TempDir(), "s.json")),
+	})
+	if err != nil {
+		t.Fatalf("NewLaptopClient: %v", err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatalf("client.Start: %v", err)
+	}
+	defer client.Stop()
+	waitForStatus(t, client, routing.StatusOnline, 3*time.Second)
+
+	if relay.RDPEntryAddr() != "" {
+		t.Fatalf("expected RDP listener still off when laptop switch defaults to false, got %q", relay.RDPEntryAddr())
+	}
+
+	// Laptop flips switch ON -> relay automatically starts listening on autoPort!
+	client.SetAllowReverseRDP(true)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && relay.RDPEntryPort() == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if relay.RDPEntryPort() != autoPort {
+		t.Fatalf("expected relay to auto-open RDP port %d, got %d", autoPort, relay.RDPEntryPort())
+	}
+
+	conn, err := net.DialTimeout("tcp4", relay.RDPEntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial auto-opened RDP entry: %v", err)
+	}
+	_, _ = conn.Write([]byte("hi"))
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 32)
+	n, err := conn.Read(buf)
+	_ = conn.Close()
+	if err != nil || string(buf[:n]) != "AUTO-RDP:hi" {
+		t.Fatalf("expected AUTO-RDP:hi, got %q err=%v", string(buf[:n]), err)
+	}
+
+	// Laptop flips switch OFF -> relay automatically closes RDP listener!
+	client.SetAllowReverseRDP(false)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && relay.RDPEntryPort() != 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if relay.RDPEntryPort() != 0 {
+		t.Fatalf("expected relay to auto-close RDP listener when laptop toggled off")
+	}
+
+	// Laptop flips switch ON again, then disconnects -> relay automatically closes RDP listener!
+	client.SetAllowReverseRDP(true)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && relay.RDPEntryPort() == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if relay.RDPEntryPort() != autoPort {
+		t.Fatalf("expected relay to re-open RDP port %d", autoPort)
+	}
+	client.Stop()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && relay.RDPEntryPort() != 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if relay.RDPEntryPort() != 0 {
+		t.Fatalf("expected relay to auto-close RDP listener when laptop disconnects")
+	}
+}

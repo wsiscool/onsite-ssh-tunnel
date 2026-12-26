@@ -115,15 +115,15 @@ func main() {
 		_ = winconsole.SetTitle(fmt.Sprintf("[SSH-Tunnel Relay] %s | Target: %s", state, targetCtrl.Current()))
 	}
 
-	rdpEntryAddr := ""
-	if cfg.RDPEntryPort > 0 {
-		rdpEntryAddr = fmt.Sprintf("%s:%d", routeSrcIP, cfg.RDPEntryPort)
+	autoRDPPort := cfg.RDPEntryPort
+	if autoRDPPort <= 0 {
+		autoRDPPort = config.DefaultRDPEntryPort
 	}
 
 	relay, err := tunnel.NewRelayServer(tunnel.RelayOptions{
 		ControlAddr:        controlBind,
 		EntryAddr:          fmt.Sprintf("%s:%d", routeSrcIP, cfg.EntryPort),
-		RDPEntryAddr:       rdpEntryAddr,
+		AutoRDPEntryPort:   autoRDPPort,
 		AllowedTargetPorts: cfg.AllowedTargetPorts,
 		TargetController:   targetCtrl,
 		IdleTracker:        idleTracker,
@@ -136,6 +136,13 @@ func main() {
 			log.Printf("[relay] "+format, args...)
 		},
 		OnSessionChange: updateTitle,
+		OnRDPAutoChange: func(enabled bool, addr string) {
+			if enabled {
+				fmt.Printf("\n[反向远程桌面已开启 / Reverse RDP Enabled] On Server B, run: mstsc /v:%s\n", addr)
+			} else {
+				fmt.Println("\n[反向远程桌面已关闭 / Reverse RDP Disabled] Port closed automatically.")
+			}
+		},
 		OnPairingCodeRotated: func(newCode string, totalFailures int) {
 			fmt.Printf("\n[安全提醒 / SECURITY] 累计认证失败达 %d 次，配对码已自动轮换为 / Pairing code rotated after %d failures: %s\n\n", totalFailures, totalFailures, newCode)
 		},
@@ -189,7 +196,7 @@ func main() {
 	if rdpAddr := relay.RDPEntryAddr(); rdpAddr != "" {
 		fmt.Printf("  RDP Entry (Intranet Only)  : %s\n", rdpAddr)
 	} else {
-		fmt.Printf("  RDP Entry (Reverse mstsc)  : DISABLED (type 'rdp on' to enable)\n")
+		fmt.Printf("  RDP Entry (Reverse mstsc)  : AUTO (port %d, controlled by laptop Orca toggle)\n", autoRDPPort)
 	}
 	fmt.Printf("  Pairing Code (Ephemeral)   : %s\n", relay.PairingCode())
 	fmt.Printf("  Active Target (Server B)   : %s\n", targetIP)
@@ -203,9 +210,7 @@ func main() {
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println("  On Server B, run:")
 	fmt.Printf("    ssh -p %d <laptop_user>@%s\n", cfg.EntryPort, relay.EntryBindIP())
-	if rdpPort := relay.RDPEntryPort(); rdpPort > 0 {
-		fmt.Printf("    mstsc /v:%s:%d\n", relay.EntryBindIP(), rdpPort)
-	}
+	fmt.Printf("    mstsc /v:%s:%d  (after toggling Reverse RDP ON in laptop Orca panel)\n", relay.EntryBindIP(), autoRDPPort)
 	fmt.Println("============================================================")
 
 	// Read-only Windows Firewall audit helper (can be re-run anytime via `firewall` command).
@@ -235,7 +240,7 @@ func main() {
 	}
 
 	runFirewallAudit(false)
-	printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, relay.RDPEntryPort(), targetIP, discoveryActive, cfg.DiscoveryPort)
+	printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, autoRDPPort, targetIP, discoveryActive, cfg.DiscoveryPort)
 	fmt.Println("提示 / Tip: 如刚才弹出 Windows 防火墙窗口，请点「取消」，处理后输入 firewall 重新检测。")
 	fmt.Println("            If a Windows Firewall popup appeared, click Cancel, then type 'firewall' to re-audit.")
 	fmt.Println("Commands: target <ipv4> | rdp on|off | firewall | status | help | quit")
@@ -352,6 +357,7 @@ func printFirewallCommands(ctrlIP, ctrlPort, entryIP string, entryPort, rdpEntry
 	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", entryIP, targetIP, entryPort)
 	removeNames := []string{"'SSH-Tunnel-Control-7443'", "'SSH-Tunnel-Entry-2200'"}
 	if rdpEntryPort > 0 {
+		fmt.Printf("  # Optional (only needed when using reverse mstsc from Server B):\n")
 		fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-RDP-%d' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", rdpEntryPort, entryIP, targetIP, rdpEntryPort)
 		removeNames = append(removeNames, fmt.Sprintf("'SSH-Tunnel-RDP-%d'", rdpEntryPort))
 	}
