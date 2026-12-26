@@ -562,3 +562,157 @@ func TestOfflineAuthFailureUpdatesStateFileToOffline(t *testing.T) {
 	}
 	client.Stop()
 }
+
+func TestSwitchTargetRebindsEntryListenerOnDemand(t *testing.T) {
+	controlIface := winconsole.NetInterface{Index: 1, Name: "DirectLink", IP: "192.168.5.107"}
+	ifaces := []winconsole.NetInterface{
+		controlIface,
+		{Index: 2, Name: "PlantLAN1", IP: "10.10.1.10"},
+		{Index: 3, Name: "PlantLAN2", IP: "10.20.1.10"},
+	}
+	routeForValidation := func(targetIP string) (string, error) {
+		if strings.HasPrefix(targetIP, "10.20.") {
+			return "10.20.1.10", nil
+		}
+		return "10.10.1.10", nil
+	}
+	// Map logical NICs to local loopback IPs so net.Listen works in unit tests.
+	resolveBindIP := func(targetIP string) (string, error) {
+		if strings.HasPrefix(targetIP, "10.20.") {
+			return "127.0.0.2", nil
+		}
+		return "127.0.0.1", nil
+	}
+
+	targetCtrl := routing.NewTargetController(
+		"10.10.1.50",
+		[]string{"192.168.5.107", "10.10.1.10", "10.20.1.10"},
+		ifaces,
+		controlIface,
+		routeForValidation,
+	)
+
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:        "127.0.0.1:0",
+		EntryAddr:          "127.0.0.1:0",
+		TargetController:   targetCtrl,
+		ResolveEntryBindIP: resolveBindIP,
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	initialAddr := relay.EntryAddr()
+	if relay.EntryBindIP() != "127.0.0.1" {
+		t.Fatalf("expected initial entry bind IP 127.0.0.1, got %q", relay.EntryBindIP())
+	}
+
+	// Switch to another target on the same NIC -> no rebind.
+	if err := relay.SwitchTarget("10.10.1.51"); err != nil {
+		t.Fatalf("SwitchTarget same NIC: %v", err)
+	}
+	if relay.EntryAddr() != initialAddr || relay.EntryBindIP() != "127.0.0.1" {
+		t.Fatalf("expected no rebind on same NIC, got %s", relay.EntryAddr())
+	}
+
+	// Switch to target on second NIC -> entry listener rebinds to 127.0.0.2 on the same port.
+	if err := relay.SwitchTarget("10.20.1.88"); err != nil {
+		t.Fatalf("SwitchTarget second NIC: %v", err)
+	}
+	if relay.EntryBindIP() != "127.0.0.2" {
+		t.Fatalf("expected rebound entry bind IP 127.0.0.2, got %q", relay.EntryBindIP())
+	}
+	if _, port, _ := net.SplitHostPort(initialAddr); relay.EntryAddr() != "127.0.0.2:"+port {
+		t.Fatalf("expected entry addr 127.0.0.2:%s, got %s", port, relay.EntryAddr())
+	}
+
+	// New address must accept TCP connections; old address must no longer be listening.
+	conn, err := net.DialTimeout("tcp4", relay.EntryAddr(), time.Second)
+	if err != nil {
+		t.Fatalf("expected rebound entry %s to accept connections: %v", relay.EntryAddr(), err)
+	}
+	_ = conn.Close()
+
+	if oldConn, err := net.DialTimeout("tcp4", initialAddr, 300*time.Millisecond); err == nil {
+		_ = oldConn.Close()
+		t.Fatalf("expected old entry listener %s to be closed after rebind", initialAddr)
+	}
+}
+
+func TestGlobalAuthFailureRotatesPairingCode(t *testing.T) {
+	targetCtrl := routing.NewTargetController("127.0.0.1", nil, nil, winconsole.NetInterface{}, nil)
+	rotatedCh := make(chan string, 1)
+	relay, err := NewRelayServer(RelayOptions{
+		ControlAddr:           "127.0.0.1:0",
+		EntryAddr:             "127.0.0.1:0",
+		TargetController:      targetCtrl,
+		MaxGlobalAuthFailures: 3,
+		OnPairingCodeRotated: func(newCode string, total int) {
+			select {
+			case rotatedCh <- newCode:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelayServer: %v", err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+	defer relay.Close()
+
+	origCode := relay.PairingCode()
+	wrongCode := "0000"
+	if origCode == "0000" {
+		wrongCode = "9999"
+	}
+
+	// Send 3 failed auth attempts (below per-IP limit of 5, hits global limit of 3).
+	for i := 0; i < 3; i++ {
+		done := make(chan struct{}, 1)
+		c, err := NewLaptopClient(LaptopOptions{
+			RelayAddress: relay.ControlAddr(),
+			PairingCode:  wrongCode,
+			Forwards:     []config.PortForward{{LocalPort: freePort(t), TargetPort: 22}},
+			StateWriter:  routing.NewStateWriter(filepath.Join(t.TempDir(), "s.json")),
+			OnEvent: func(ev protocol.RPCEvent) {
+				if ev.Code == protocol.AuthErrInvalidToken {
+					select {
+					case done <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewLaptopClient %d: %v", i, err)
+		}
+		if err := c.Start(); err != nil {
+			t.Fatalf("c.Start %d: %v", i, err)
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			c.Stop()
+			t.Fatalf("attempt %d timed out", i)
+		}
+		c.Stop()
+	}
+
+	select {
+	case newCode := <-rotatedCh:
+		if len(newCode) != 4 {
+			t.Fatalf("expected 4-digit rotated code, got %q", newCode)
+		}
+		if relay.PairingCode() != newCode {
+			t.Fatalf("relay.PairingCode()=%q != callback %q", relay.PairingCode(), newCode)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected pairing code rotation after 3 global auth failures")
+	}
+}

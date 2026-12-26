@@ -79,21 +79,21 @@ func main() {
 		fatalInteractive("Invalid idle_timeout: %v", err)
 	}
 
-	// Collect physical LAN IPs (excluding control_bind and virtual/TUN interfaces),
-	// placing the interface that routes to targetIP first.
-	routeSrcIP, _ := winconsole.RouteSourceIPv4(targetIP)
-	var lanIPs []string
-	if routeSrcIP != "" && routeSrcIP != controlIface.IP {
-		lanIPs = append(lanIPs, routeSrcIP)
+	// Resolve the exact intranet NIC IP that routes to targetIP for the entry listener.
+	// Never bind 0.0.0.0:2200 so the laptop-facing direct-link NIC never exposes port 2200.
+	routeSrcIP, err := winconsole.RouteSourceIPv4(targetIP)
+	if err != nil || routeSrcIP == "" {
+		fatalInteractive("无法解析到目标机 %s 的出口网卡 IP，拒绝回退到 0.0.0.0 / Failed to resolve route IP to %s: %v", targetIP, targetIP, err)
 	}
+	if routeSrcIP == controlIface.IP {
+		fatalInteractive("到目标机 %s 的路由与直连网卡 %s 相同，拒绝绑定 / Route to %s uses direct-link NIC %s", targetIP, controlIface.IP, targetIP, controlIface.IP)
+	}
+	lanIPs := []string{routeSrcIP}
 	for _, iface := range ifaces {
 		if iface.IP == controlIface.IP || iface.IP == routeSrcIP || config.IsVirtualInterface(iface.Name) {
 			continue
 		}
 		lanIPs = append(lanIPs, iface.IP)
-	}
-	if len(lanIPs) == 0 {
-		lanIPs = []string{controlIface.IP}
 	}
 
 	targetCtrl := routing.NewTargetController(targetIP, allLocalIPs, ifaces, controlIface, winconsole.RouteSourceIPv4)
@@ -117,7 +117,7 @@ func main() {
 
 	relay, err := tunnel.NewRelayServer(tunnel.RelayOptions{
 		ControlAddr:        controlBind,
-		EntryAddr:          fmt.Sprintf("0.0.0.0:%d", cfg.EntryPort),
+		EntryAddr:          fmt.Sprintf("%s:%d", routeSrcIP, cfg.EntryPort),
 		AllowedTargetPorts: cfg.AllowedTargetPorts,
 		TargetController:   targetCtrl,
 		IdleTracker:        idleTracker,
@@ -125,10 +125,14 @@ func main() {
 		ReservedSSHStreams: cfg.ReservedSSHStreams,
 		MaxBandwidthMBPerS: cfg.MaxBandwidthMBPerS,
 		RelayLANIPs:        lanIPs,
+		ResolveEntryBindIP: winconsole.RouteSourceIPv4,
 		Logger: func(format string, args ...any) {
 			log.Printf("[relay] "+format, args...)
 		},
 		OnSessionChange: updateTitle,
+		OnPairingCodeRotated: func(newCode string, totalFailures int) {
+			fmt.Printf("\n[安全提醒 / SECURITY] 累计认证失败达 %d 次，配对码已自动轮换为 / Pairing code rotated after %d failures: %s\n\n", totalFailures, totalFailures, newCode)
+		},
 	})
 	if err != nil {
 		fatalInteractive("Failed to initialize relay: %v", err)
@@ -175,6 +179,7 @@ func main() {
 	fmt.Println()
 	fmt.Println("============================================================")
 	fmt.Printf("  Control Bind (Direct Link) : %s\n", controlBind)
+	fmt.Printf("  Entry Bind (Intranet Only) : %s\n", relay.EntryAddr())
 	fmt.Printf("  Pairing Code (Ephemeral)   : %s\n", relay.PairingCode())
 	fmt.Printf("  Active Target (Server B)   : %s\n", targetIP)
 	fmt.Printf("  Allowed Target Ports       : %v\n", cfg.AllowedTargetPorts)
@@ -186,12 +191,34 @@ func main() {
 	}
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println("  On Server B, run:")
-	for _, lanIP := range lanIPs {
-		fmt.Printf("    ssh -p %d <laptop_user>@%s\n", cfg.EntryPort, lanIP)
-	}
+	fmt.Printf("    ssh -p %d <laptop_user>@%s\n", cfg.EntryPort, relay.EntryBindIP())
 	fmt.Println("============================================================")
-	printFirewallCommands(ctrlHost, ctrlPort, cfg.EntryPort, targetIP, discoveryActive, cfg.DiscoveryPort)
-	fmt.Println("Commands: target <ipv4> | status | help | quit")
+
+	// Read-only Windows Firewall audit helper (can be re-run anytime via `firewall` command).
+	exePath, _ := os.Executable()
+	expectedRules := []string{"SSH-Tunnel-Control-7443", "SSH-Tunnel-Entry-2200"}
+	if discoveryActive {
+		expectedRules = append(expectedRules, "SSH-Tunnel-Discovery-7444")
+	}
+	runFirewallAudit := func(showOK bool) {
+		res := winconsole.AuditWindowsFirewall(exePath, expectedRules)
+		if fwWarn := winconsole.FormatFirewallAuditWarning(res); fwWarn != "" {
+			fmt.Print(fwWarn)
+			if showOK && len(res.MissingExpectedRules) > 0 {
+				printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, targetCtrl.Current(), discoveryActive, cfg.DiscoveryPort)
+			}
+			return
+		}
+		if showOK {
+			fmt.Println("[防火墙检测通过 / Firewall audit OK] 未发现冲突规则，所有必需的 SSH-Tunnel-* 规则均已启用。")
+		}
+	}
+
+	runFirewallAudit(false)
+	printFirewallCommands(ctrlHost, ctrlPort, relay.EntryBindIP(), cfg.EntryPort, targetIP, discoveryActive, cfg.DiscoveryPort)
+	fmt.Println("提示 / Tip: 如刚才弹出 Windows 防火墙窗口，请点「取消」，处理后输入 firewall 重新检测。")
+	fmt.Println("            If a Windows Firewall popup appeared, click Cancel, then type 'firewall' to re-audit.")
+	fmt.Println("Commands: target <ipv4> | firewall | status | help | quit")
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -220,13 +247,17 @@ func main() {
 				_ = config.SaveRelayConfig(cfgPath, cfg)
 				online, op, _ := relay.SessionStatus()
 				updateTitle(online, op)
-				fmt.Printf("Target switched to %s (old streams closed, laptop notified).\n", newIP)
-				printEntryFirewallUpdate(cfg.EntryPort, newIP)
+				newEntryIP := relay.EntryBindIP()
+				fmt.Printf("Target switched to %s (old streams closed, laptop notified; entry bound on %s:%d).\n", newIP, newEntryIP, cfg.EntryPort)
+				fmt.Printf("On Server B, run: ssh -p %d <laptop_user>@%s\n", cfg.EntryPort, newEntryIP)
+				printEntryFirewallUpdate(newEntryIP, cfg.EntryPort, newIP)
+			case "firewall":
+				runFirewallAudit(true)
 			case "status":
 				online, op, activeTarget := relay.SessionStatus()
-				fmt.Printf("Status: laptop_online=%v operator=%q target_ip=%s control_bind=%s\n", online, op, activeTarget, controlBind)
+				fmt.Printf("Status: laptop_online=%v operator=%q target_ip=%s control_bind=%s entry_bind=%s pairing_code=%s\n", online, op, activeTarget, controlBind, relay.EntryAddr(), relay.PairingCode())
 			case "help":
-				fmt.Println("Commands: target <ipv4> | status | help | quit")
+				fmt.Println("Commands: target <ipv4> | firewall | status | help | quit")
 			case "quit", "exit":
 				select {
 				case shutdownCh <- "operator requested quit":
@@ -247,12 +278,14 @@ func main() {
 	}
 }
 
-func printFirewallCommands(ctrlIP, ctrlPort string, entryPort int, targetIP string, discoveryActive bool, discoveryPort int) {
+func printFirewallCommands(ctrlIP, ctrlPort, entryIP string, entryPort int, targetIP string, discoveryActive bool, discoveryPort int) {
 	fmt.Println()
 	fmt.Println("[Windows Firewall Helper — Run in an Administrator PowerShell; this program does NOT modify firewall rules]")
+	fmt.Println("[注意: 弹窗请点「取消」（默认关闭比放开全部端口安全），然后输入 firewall 检测并按提示禁用自动生成的 Block 规则，再执行下方 SSH-Tunnel-* 命令]")
+	fmt.Println("[Note: Click 'Cancel' on Windows Firewall popups (fail-closed is safer), then run 'firewall' here to detect/disable auto-created Block rules before adding SSH-Tunnel-* rules]")
 	fmt.Println("Add rules:")
 	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -LocalPort %s\n", ctrlIP, ctrlPort)
-	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -RemoteAddress %s -LocalPort %d\n", targetIP, entryPort)
+	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", entryIP, targetIP, entryPort)
 	if discoveryActive {
 		fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort %d\n", discoveryPort)
 	}
@@ -265,9 +298,9 @@ func printFirewallCommands(ctrlIP, ctrlPort string, entryPort int, targetIP stri
 	fmt.Println()
 }
 
-func printEntryFirewallUpdate(entryPort int, newTargetIP string) {
+func printEntryFirewallUpdate(entryIP string, entryPort int, newTargetIP string) {
 	fmt.Println("[Updated Windows Firewall Rule for Port 2200 — Run in Administrator PowerShell]")
-	fmt.Printf("  Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -RemoteAddress %s\n", newTargetIP)
+	fmt.Printf("  Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress %s -RemoteAddress %s\n", entryIP, newTargetIP)
 	fmt.Printf("  # Or if rule does not exist yet:\n")
-	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -RemoteAddress %s -LocalPort %d\n", newTargetIP, entryPort)
+	fmt.Printf("  New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress %s -RemoteAddress %s -LocalPort %d\n", entryIP, newTargetIP, entryPort)
 }

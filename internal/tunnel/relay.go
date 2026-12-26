@@ -32,36 +32,50 @@ type RelayOptions struct {
 	RelayLANIPs        []string
 	Logger             func(format string, args ...any)
 	OnSessionChange    func(online bool, operator string)
+	// MaxGlobalAuthFailures rotates the ephemeral 4-digit pairing code after this many
+	// cumulative invalid-token attempts across all sources. Defaults to 20 when 0; <0 disables.
+	MaxGlobalAuthFailures int
+	OnPairingCodeRotated  func(newCode string, totalFailures int)
 	// DialTarget overrides net.DialTimeout for tests.
 	DialTarget func(network, address string, timeout time.Duration) (net.Conn, error)
+	// ResolveEntryBindIP resolves the local IPv4 address used to reach a target_ip.
+	// When set, SwitchTarget automatically rebinds the entry listener if the target moves to another NIC.
+	ResolveEntryBindIP func(targetIP string) (string, error)
 	// BeforeReverseAcquire is an optional test hook called before AcquireReverse.
 	BeforeReverseAcquire func()
 }
 
 // RelayServer runs on Server A, bridging a single laptop session and the active Server B.
 type RelayServer struct {
-	opts         RelayOptions
-	cert         tls.Certificate
-	token        string
-	pairingCode  string
-	allowedPorts map[int]bool
-	authLimiter  *AuthRateLimiter
-	quota        *StreamQuota
-	bwLimiter    *BandwidthLimiter
-	hostname     string
+	opts                  RelayOptions
+	cert                  tls.Certificate
+	certSum               [32]byte
+	allowedPorts          map[int]bool
+	authLimiter           *AuthRateLimiter
+	maxGlobalAuthFailures int
+	quota                 *StreamQuota
+	bwLimiter             *BandwidthLimiter
+	hostname              string
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	ctrlLn  net.Listener
-	entryLn net.Listener
+	ctrlLn net.Listener
 
-	mu               sync.Mutex
-	activeSession    *yamux.Session
-	activeCtrlStream net.Conn
-	activeResumeCred string
-	activeOperator   string
-	activeSessionID  uint64
+	entryMu     sync.Mutex
+	entryLn     net.Listener
+	entryBindIP string
+	entryPort   int
+
+	mu                 sync.Mutex
+	token              string
+	pairingCode        string
+	globalAuthFailures int
+	activeSession      *yamux.Session
+	activeCtrlStream   net.Conn
+	activeResumeCred   string
+	activeOperator     string
+	activeSessionID    uint64
 }
 
 // NewRelayServer creates a RelayServer with a freshly generated ephemeral TLS cert and pairing code.
@@ -103,25 +117,35 @@ func NewRelayServer(opts RelayOptions) (*RelayServer, error) {
 	if opts.DialTarget == nil {
 		opts.DialTarget = net.DialTimeout
 	}
+	maxGlobal := opts.MaxGlobalAuthFailures
+	if maxGlobal == 0 {
+		maxGlobal = 20
+	}
 	hn, _ := os.Hostname()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &RelayServer{
-		opts:         opts,
-		cert:         cert,
-		token:        token,
-		pairingCode:  code,
-		allowedPorts: allowed,
-		authLimiter:  NewAuthRateLimiter(5, time.Minute, time.Minute),
-		quota:        NewStreamQuota(opts.MaxStreams, opts.ReservedSSHStreams),
-		bwLimiter:    NewBandwidthLimiter(opts.MaxBandwidthMBPerS),
-		hostname:     hn,
-		ctx:          ctx,
-		cancel:       cancel,
+		opts:                  opts,
+		cert:                  cert,
+		certSum:               sum,
+		token:                 token,
+		pairingCode:           code,
+		allowedPorts:          allowed,
+		authLimiter:           NewAuthRateLimiter(5, time.Minute, time.Minute),
+		maxGlobalAuthFailures: maxGlobal,
+		quota:                 NewStreamQuota(opts.MaxStreams, opts.ReservedSSHStreams),
+		bwLimiter:             NewBandwidthLimiter(opts.MaxBandwidthMBPerS),
+		hostname:              hn,
+		ctx:                   ctx,
+		cancel:                cancel,
 	}, nil
 }
 
-// PairingCode returns the ephemeral WD-... pairing code for this launch.
-func (s *RelayServer) PairingCode() string { return s.pairingCode }
+// PairingCode returns the current ephemeral pairing code for this launch.
+func (s *RelayServer) PairingCode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pairingCode
+}
 
 // ControlAddr returns the bound control listener address after Start.
 func (s *RelayServer) ControlAddr() string {
@@ -133,10 +157,19 @@ func (s *RelayServer) ControlAddr() string {
 
 // EntryAddr returns the bound entry listener address after Start.
 func (s *RelayServer) EntryAddr() string {
+	s.entryMu.Lock()
+	defer s.entryMu.Unlock()
 	if s.entryLn == nil {
 		return ""
 	}
 	return s.entryLn.Addr().String()
+}
+
+// EntryBindIP returns the local IPv4 address currently bound by the entry listener.
+func (s *RelayServer) EntryBindIP() string {
+	s.entryMu.Lock()
+	defer s.entryMu.Unlock()
+	return s.entryBindIP
 }
 
 // SessionStatus returns (laptopOnline, operatorName, currentTargetIP).
@@ -168,10 +201,18 @@ func (s *RelayServer) Start() error {
 		_ = s.ctrlLn.Close()
 		return fmt.Errorf("listen entry %s: %w", s.opts.EntryAddr, err)
 	}
+	s.entryMu.Lock()
 	s.entryLn = entryLn
+	if addr, ok := entryLn.Addr().(*net.TCPAddr); ok {
+		if v4 := addr.IP.To4(); v4 != nil {
+			s.entryBindIP = v4.String()
+		}
+		s.entryPort = addr.Port
+	}
+	s.entryMu.Unlock()
 
 	go s.acceptControlLoop()
-	go s.acceptEntryLoop()
+	go s.acceptEntryLoop(entryLn)
 	return nil
 }
 
@@ -182,9 +223,12 @@ func (s *RelayServer) Close() error {
 	if s.ctrlLn != nil {
 		_ = s.ctrlLn.Close()
 	}
+	s.entryMu.Lock()
 	if s.entryLn != nil {
 		_ = s.entryLn.Close()
+		s.entryLn = nil
 	}
+	s.entryMu.Unlock()
 	s.mu.Lock()
 	sess := s.activeSession
 	s.activeSession = nil
@@ -198,11 +242,35 @@ func (s *RelayServer) Close() error {
 	return nil
 }
 
-// SwitchTarget validates newIP, pauses & drains old streams, activates newIP, and notifies the laptop.
+// SwitchTarget validates newIP, pauses & drains old streams, rebinds the entry listener
+// on demand if the route NIC changed, activates newIP, and notifies the laptop.
 func (s *RelayServer) SwitchTarget(newIP string) error {
-	err := s.opts.TargetController.Switch(
+	return s.opts.TargetController.SwitchWithHook(
 		newIP,
-		func() { s.quota.PauseAndDrain() },
+		func() error {
+			var desiredBindIP string
+			if s.opts.ResolveEntryBindIP != nil {
+				resolved, err := s.opts.ResolveEntryBindIP(newIP)
+				if err != nil {
+					return fmt.Errorf("resolve entry bind IP for %s: %w", newIP, err)
+				}
+				parsed := net.ParseIP(strings.TrimSpace(resolved))
+				if parsed == nil || parsed.To4() == nil {
+					return fmt.Errorf("invalid resolved entry bind IP %q for %s", resolved, newIP)
+				}
+				desiredBindIP = parsed.To4().String()
+			}
+
+			s.quota.PauseAndDrain()
+
+			if desiredBindIP != "" {
+				if err := s.rebindEntryIfNeeded(desiredBindIP); err != nil {
+					s.quota.Resume()
+					return err
+				}
+			}
+			return nil
+		},
 		func(ip string) {
 			s.quota.Resume()
 			s.mu.Lock()
@@ -216,7 +284,38 @@ func (s *RelayServer) SwitchTarget(newIP string) error {
 			}
 		},
 	)
-	return err
+}
+
+func (s *RelayServer) rebindEntryIfNeeded(newBindIP string) error {
+	s.entryMu.Lock()
+	defer s.entryMu.Unlock()
+
+	if s.entryLn == nil || newBindIP == "" || newBindIP == s.entryBindIP {
+		return nil
+	}
+	oldBindIP := s.entryBindIP
+	port := s.entryPort
+	oldLn := s.entryLn
+
+	_ = oldLn.Close()
+	newAddr := fmt.Sprintf("%s:%d", newBindIP, port)
+	newLn, err := net.Listen("tcp4", newAddr)
+	if err != nil {
+		// Best-effort restore of previous listener so the old target remains reachable.
+		if restored, rerr := net.Listen("tcp4", fmt.Sprintf("%s:%d", oldBindIP, port)); rerr == nil {
+			s.entryLn = restored
+			go s.acceptEntryLoop(restored)
+		} else {
+			s.entryLn = nil
+		}
+		return fmt.Errorf("rebind entry listener to %s: %w", newAddr, err)
+	}
+
+	s.entryLn = newLn
+	s.entryBindIP = newBindIP
+	s.opts.Logger("entry listener rebound from %s:%d to %s:%d", oldBindIP, port, newBindIP, port)
+	go s.acceptEntryLoop(newLn)
+	return nil
 }
 
 func (s *RelayServer) acceptControlLoop() {
@@ -270,9 +369,14 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 	_ = ctrlStream.SetReadDeadline(time.Time{})
 
 	// Validate pairing token in constant time.
-	if !protocol.ConstantTimeEqual(strings.ToUpper(strings.TrimSpace(req.Token)), s.token) {
+	s.mu.Lock()
+	expectedToken := s.token
+	s.mu.Unlock()
+
+	if !protocol.ConstantTimeEqual(strings.ToUpper(strings.TrimSpace(req.Token)), expectedToken) {
 		blocked := s.authLimiter.RecordFailure(sourceIP)
 		s.opts.Logger("control auth failed (invalid token) from %s (blocked=%v)", sourceIP, blocked)
+		s.recordGlobalAuthFailure()
 		_ = protocol.WriteJSONLine(ctrlStream, protocol.AuthResponse{
 			OK:    false,
 			Code:  protocol.AuthErrInvalidToken,
@@ -340,10 +444,9 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 		s.opts.Logger("laptop bound (operator=%s, from=%s)", operator, sourceIP)
 	}
 
-	entryPort := 0
-	if addr, ok := s.entryLn.Addr().(*net.TCPAddr); ok {
-		entryPort = addr.Port
-	}
+	s.entryMu.Lock()
+	entryPort := s.entryPort
+	s.entryMu.Unlock()
 	if err := protocol.WriteJSONLine(ctrlStream, protocol.AuthResponse{
 		OK:               true,
 		ResumeCredential: resumeCred,
@@ -386,6 +489,34 @@ func (s *RelayServer) handleControlConn(conn net.Conn) {
 		go s.handleForwardStream(stream)
 	}
 	s.releaseSession(myID, true)
+}
+
+func (s *RelayServer) recordGlobalAuthFailure() {
+	if s.maxGlobalAuthFailures <= 0 {
+		return
+	}
+	var rotatedCode string
+	var limit int
+	s.mu.Lock()
+	s.globalAuthFailures++
+	if s.globalAuthFailures >= s.maxGlobalAuthFailures {
+		if newTok, err := protocol.GenerateRandomToken(); err == nil {
+			if newCode, err := protocol.FormatPairingCode(newTok, s.certSum); err == nil {
+				s.token = newTok
+				s.pairingCode = newCode
+				s.globalAuthFailures = 0
+				rotatedCode = newCode
+				limit = s.maxGlobalAuthFailures
+			}
+		}
+	}
+	s.mu.Unlock()
+	if rotatedCode != "" {
+		s.opts.Logger("pairing code rotated after %d cumulative auth failures", limit)
+		if s.opts.OnPairingCodeRotated != nil {
+			s.opts.OnPairingCodeRotated(rotatedCode, limit)
+		}
+	}
 }
 
 func (s *RelayServer) releaseSession(id uint64, notify bool) {
@@ -462,9 +593,9 @@ func (s *RelayServer) handleForwardStream(stream net.Conn) {
 	s.proxyBidirectional(stream, remote)
 }
 
-func (s *RelayServer) acceptEntryLoop() {
+func (s *RelayServer) acceptEntryLoop(ln net.Listener) {
 	for {
-		conn, err := s.entryLn.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
 				return

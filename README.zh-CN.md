@@ -41,17 +41,22 @@ go run ./cmd/relay-manager keygen --out C:\secure\admin-ed25519.key
 5. 运行中切换目标服务器 B：直接在服务器 A 控制台输入 `target <新IPv4>`，无需重启或重新配对。
 
 ### 2. 服务器 A Windows 防火墙（手动放行）
-`relay-server.exe` **绝不自动修改 Windows 防火墙**。Windows Server 可能静默拦截入站 TCP `7443` 或 `2200`，请直接复制启动时控制台打印的命令，在**管理员 PowerShell** 中执行：
+`relay-server.exe` **绝不自动修改 Windows 防火墙**，且入口端口 `2200` 仅绑定在通往目标机 B 的产线网卡 IP 上（不监听 `0.0.0.0`，笔记本直连网口不暴露 `2200`；执行 `target <新IP>` 跨网卡时自动重绑）。
+
+> **重要提醒：遇到 Windows 防火墙弹窗请点「取消」，然后在控制台输入 `firewall` 检测！**
+> 首次启动 `relay-server.exe` 时若弹出 Windows Defender 防火墙提示框，请点**「取消」**（默认关闭比点「允许访问」放开全部端口更安全）。注意：点「取消」会自动生成程序级 `Block` 规则（`TCP/UDP Query User{...}`），由于 `Block` 优先于 `Allow`，会挡住隧道。处理弹窗后，请在 `relay-server.exe` 控制台输入 **`firewall`** 重新检测，按提示用 `Disable-NetFirewallRule` 禁用自动生成的 `Block`（或宽放行）规则，再执行下方的 `SSH-Tunnel-*` 放行命令。
+
+请直接复制启动时控制台打印的命令，在**管理员 PowerShell** 中执行：
 
 ```powershell
 # 添加放行规则（实际地址由 relay-server.exe 启动时自动填好）
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <CONTROL_BIND_IP> -LocalPort 7443
-New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -RemoteAddress <TARGET_IP> -LocalPort 2200
+New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
 # 仅在 discovery 启用时添加：
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
 # 在服务器 A 执行 target <新IP> 后更新 2200 来源限制：
-Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -RemoteAddress <NEW_TARGET_IP>
+Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <NEW_TARGET_IP>
 
 # 排查结束后删除规则：
 Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-Discovery-7444'

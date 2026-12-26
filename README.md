@@ -41,17 +41,22 @@ Outputs:
 5. Switch target at runtime without re-pairing via `target <new_ipv4>` in Server A's console.
 
 ### 2. Windows Firewall on Server A (Manual Admin Rules)
-`relay-server.exe` **never modifies Windows Firewall automatically**. On Windows Server, Windows Firewall may silently drop inbound TCP `7443` or `2200` without prompting. Copy and run the exact PowerShell commands printed by `relay-server.exe` in an **Administrator PowerShell**:
+`relay-server.exe` **never modifies Windows Firewall automatically**, and binds port `2200` strictly to the intranet NIC IP that routes to `target_ip` (never `0.0.0.0`, and automatically rebinds if `target <new_ip>` moves to a different NIC).
+
+> **IMPORTANT — Click "Cancel" on Windows Firewall popups, then run `firewall` in the console!**
+> If Windows Defender Firewall prompts when launching `relay-server.exe`, click **Cancel** (fail-closed is safer than clicking **Allow access**, which opens all ports from any source IP and bypasses `RemoteAddress` restrictions). Note that clicking **Cancel** creates automatic per-program `Block` rules (`TCP/UDP Query User{...}`) which override `Allow` rules and will block the tunnel. After dismissing the popup, type **`firewall`** in the `relay-server.exe` console to re-audit, run the printed `Disable-NetFirewallRule` command to disable any auto-created `Block` (or broad `Allow`) rules, and then run the `SSH-Tunnel-*` commands below.
+
+Copy and run the exact PowerShell commands printed by `relay-server.exe` in an **Administrator PowerShell**:
 
 ```powershell
 # Add inbound rules (addresses filled automatically by relay-server.exe on startup)
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <CONTROL_BIND_IP> -LocalPort 7443
-New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -RemoteAddress <TARGET_IP> -LocalPort 2200
+New-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -Direction Inbound -Action Allow -Protocol TCP -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <TARGET_IP> -LocalPort 2200
 # Only when discovery is enabled:
 New-NetFirewallRule -DisplayName 'SSH-Tunnel-Discovery-7444' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 7444
 
 # Update port 2200 rule after running `target <new_ip>` on Server A:
-Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -RemoteAddress <NEW_TARGET_IP>
+Set-NetFirewallRule -DisplayName 'SSH-Tunnel-Entry-2200' -LocalAddress <ENTRY_BIND_IP> -RemoteAddress <NEW_TARGET_IP>
 
 # Remove rules after troubleshooting:
 Remove-NetFirewallRule -DisplayName 'SSH-Tunnel-Control-7443','SSH-Tunnel-Entry-2200','SSH-Tunnel-Discovery-7444'

@@ -39,11 +39,24 @@ func (c *TargetController) Current() string {
 // the previous target_ip is preserved untouched. On success, pauseAndDrain is invoked while
 // switching, then broadcast is invoked with the new target_ip.
 func (c *TargetController) Switch(newIP string, pauseAndDrain func(), broadcast func(string)) error {
+	return c.SwitchWithHook(newIP, func() error {
+		if pauseAndDrain != nil {
+			pauseAndDrain()
+		}
+		return nil
+	}, broadcast)
+}
+
+// SwitchWithHook validates newIP, invokes beforeActivate (e.g. pause/drain + entry listener rebind),
+// and only activates newIP if beforeActivate succeeds.
+func (c *TargetController) SwitchWithHook(newIP string, beforeActivate func() error, broadcast func(string)) error {
 	if err := config.ValidateTargetIP(newIP, c.allLocalIPs, c.ifaces, c.controlBindIface, c.resolveRoute); err != nil {
 		return err
 	}
-	if pauseAndDrain != nil {
-		pauseAndDrain()
+	if beforeActivate != nil {
+		if err := beforeActivate(); err != nil {
+			return err
+		}
 	}
 	c.mu.Lock()
 	c.targetIP = newIP
