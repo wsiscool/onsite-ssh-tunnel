@@ -151,7 +151,7 @@ func runStandalone(cfgPath, statePath string) {
 	reader := bufio.NewScanner(os.Stdin)
 	fmt.Println("=== SSH-Tunnel Laptop Client (Standalone) ===")
 	fmt.Println("Tip: If you use the Orca plugin, close this window and place tunnel-laptop.exe into")
-	fmt.Println("     %USERPROFILE%\\.ssh-tunnel\\bin\\ — do NOT run it manually.")
+	fmt.Printf("     %%USERPROFILE%%\\.ssh-tunnel\\bin\\ — do NOT run it manually.\n")
 	fmt.Println()
 
 	if strings.TrimSpace(cfg.RelayAddress) == "" {

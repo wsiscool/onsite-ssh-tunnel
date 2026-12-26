@@ -25,8 +25,8 @@ import (
 var buildAdminPublicKey = ""
 
 func fatalInteractive(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "\nERROR: "+format+"\n", args...)
-	fmt.Fprint(os.Stderr, "Press Enter to exit...")
+	fmt.Fprintf(os.Stderr, "\n错误 / ERROR: "+format+"\n", args...)
+	fmt.Fprint(os.Stderr, "按回车退出 / Press Enter to exit...")
 	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 	os.Exit(1)
 }
@@ -59,17 +59,13 @@ func main() {
 		fatalInteractive("Failed to list local IPv4 addresses: %v", err)
 	}
 
-	fmt.Println("=== SSH-Tunnel Relay Server (Server A) ===")
-	fmt.Println("Detected IPv4 interfaces:")
-	for _, iface := range ifaces {
-		fmt.Printf("  - %-15s  (%s)\n", iface.IP, iface.Name)
-	}
+	fmt.Println("=== 现场 SSH 中转服务器 / Onsite SSH Tunnel Relay Server ===")
 	fmt.Println()
 
-	// 1 & 2. Confirm/change direct-link control_bind and confirm target_ip (allowing re-selection on NIC conflict).
+	// 1 & 2. Mandatory target_ip confirmation first, then direct-link control_bind NIC selection.
 	controlBind, controlIface, targetIP, err := config.PromptStartupControlAndTarget(os.Stdin, os.Stdout, cfg.ControlBind, cfg.TargetIP, allLocalIPs, ifaces, winconsole.RouteSourceIPv4)
 	if err != nil {
-		fatalInteractive("Startup aborted: %v", err)
+		fatalInteractive("启动中止 / Startup aborted: %v", err)
 	}
 
 	cfg.ControlBind = controlBind

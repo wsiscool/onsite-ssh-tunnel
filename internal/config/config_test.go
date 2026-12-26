@@ -118,10 +118,11 @@ func TestPromptTargetIPRequiresConfirmation(t *testing.T) {
 
 func TestPromptStartupControlAndTargetRechooseOnConflict(t *testing.T) {
 	ifaces := []winconsole.NetInterface{
+		{Index: 3, Name: "Meta", IP: "198.18.0.1"},
 		{Index: 1, Name: "Direct", IP: "192.168.5.107"},
 		{Index: 2, Name: "LAN", IP: "10.10.2.15"},
 	}
-	allLocal := []string{"127.0.0.1", "192.168.5.107", "10.10.2.15"}
+	allLocal := []string{"127.0.0.1", "192.168.5.107", "10.10.2.15", "198.18.0.1"}
 	route := func(ip string) (string, error) {
 		if strings.HasPrefix(ip, "10.10.") {
 			return "10.10.2.15", nil
@@ -129,10 +130,10 @@ func TestPromptStartupControlAndTargetRechooseOnConflict(t *testing.T) {
 		return "192.168.5.107", nil
 	}
 
-	// Saved control_bind was mistakenly LAN (10.10.2.15:7443):
-	// 1. User presses Enter to keep saved bind -> tries target 10.10.2.88 -> conflict!
-	// 2. User types 'c' to re-select control_bind -> picks '1' (192.168.5.107) -> presses Enter to confirm 10.10.2.88!
-	input := "\n10.10.2.88\nc\n1\n\n"
+	// 1. User enters invalid target_ip "127.0.0.1" (must NOT become next default), then enters valid "10.10.2.88".
+	// 2. Saved control_bind was mistakenly LAN (10.10.2.15:7443) -> automatically rejected, forces NIC re-selection.
+	// 3. User tries picking '2' (LAN 10.10.2.15) -> rejected immediately -> picks '1' (Direct 192.168.5.107) -> succeeds!
+	input := "127.0.0.1\n10.10.2.88\n2\n1\n"
 	var out bytes.Buffer
 	bind, iface, target, err := PromptStartupControlAndTarget(strings.NewReader(input), &out, "10.10.2.15:7443", "", allLocal, ifaces, route)
 	if err != nil {
@@ -140,5 +141,15 @@ func TestPromptStartupControlAndTargetRechooseOnConflict(t *testing.T) {
 	}
 	if bind != "192.168.5.107:7443" || iface.IP != "192.168.5.107" || target != "10.10.2.88" {
 		t.Fatalf("unexpected result: bind=%s iface=%s target=%s", bind, iface.IP, target)
+	}
+	output := out.String()
+	if !strings.Contains(output, "去往目标机的网卡，不要选") {
+		t.Fatalf("expected target-routing NIC warning annotation in output:\n%s", output)
+	}
+	if !strings.Contains(output, "[虚拟网卡 / Virtual]") {
+		t.Fatalf("expected virtual NIC annotation for Meta in output:\n%s", output)
+	}
+	if strings.Contains(output, "[127.0.0.1]") {
+		t.Fatalf("invalid target_ip must never be offered as default:\n%s", output)
 	}
 }

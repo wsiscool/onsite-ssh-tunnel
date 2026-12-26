@@ -282,99 +282,177 @@ func ValidateTargetIP(targetIP string, allLocalIPs []string, ifaces []winconsole
 	return nil
 }
 
-// PromptControlBind interactively ensures a valid direct-link control_bind IPv4 is selected.
-// If currentBind is valid and forceSelect is false, it allows confirming with Enter or entering a new selection.
-func PromptControlBind(r io.Reader, w io.Writer, currentBind string, ifaces []winconsole.NetInterface) (string, winconsole.NetInterface, error) {
-	return promptControlBindWithScanner(bufio.NewScanner(r), w, currentBind, ifaces, false)
+// IsVirtualInterface reports whether an interface name looks like a virtual/VPN/TUN adapter
+// (e.g. Meta, Clash, TUN, WireGuard, Tailscale, vEthernet, VMware, WSL).
+func IsVirtualInterface(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, kw := range []string{
+		"meta", "clash", "mihomo", "sing-box", "tun", "tap",
+		"tailscale", "wireguard", "zerotier", "vethernet", "wsl",
+		"vmware", "vmnet", "virtualbox", "vbox", "hyper-v", "docker", "loopback",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
 }
 
-func promptControlBindWithScanner(scanner *bufio.Scanner, w io.Writer, currentBind string, ifaces []winconsole.NetInterface, forceSelect bool) (string, winconsole.NetInterface, error) {
-	if len(ifaces) == 0 {
-		return "", winconsole.NetInterface{}, errors.New("no active non-loopback IPv4 interfaces available on Server A")
+// PromptControlBind interactively ensures a valid direct-link control_bind IPv4 is selected.
+func PromptControlBind(r io.Reader, w io.Writer, currentBind string, ifaces []winconsole.NetInterface) (string, winconsole.NetInterface, error) {
+	return promptControlBindWithScanner(bufio.NewScanner(r), w, currentBind, ifaces, "", 0, false)
+}
+
+func orderInterfacesPhysicalFirst(ifaces []winconsole.NetInterface) []winconsole.NetInterface {
+	var phys, virt []winconsole.NetInterface
+	for _, iface := range ifaces {
+		if IsVirtualInterface(iface.Name) {
+			virt = append(virt, iface)
+		} else {
+			phys = append(phys, iface)
+		}
 	}
+	return append(phys, virt...)
+}
+
+func isSameNIC(a winconsole.NetInterface, routeSrcIP string, routeIfaceIdx int) bool {
+	if routeSrcIP != "" && a.IP == routeSrcIP {
+		return true
+	}
+	if routeIfaceIdx != 0 && a.Index == routeIfaceIdx {
+		return true
+	}
+	return false
+}
+
+func promptControlBindWithScanner(scanner *bufio.Scanner, w io.Writer, currentBind string, ifaces []winconsole.NetInterface, targetRouteIP string, targetRouteIdx int, forceSelect bool) (string, winconsole.NetInterface, error) {
+	if len(ifaces) == 0 {
+		return "", winconsole.NetInterface{}, errors.New("未找到可用的非回环 IPv4 网卡 / no active non-loopback IPv4 interfaces available")
+	}
+	ordered := orderInterfacesPhysicalFirst(ifaces)
+
 	var validDefault string
 	var validDefaultIface winconsole.NetInterface
-	if ip, port, iface, err := ValidateControlBind(currentBind, ifaces); err == nil {
-		validDefault = fmt.Sprintf("%s:%d", ip, port)
-		validDefaultIface = iface
+	if ip, port, iface, err := ValidateControlBind(currentBind, ordered); err == nil {
+		if isSameNIC(iface, targetRouteIP, targetRouteIdx) {
+			fmt.Fprintf(w, "提示 / Notice: 已保存的 control_bind (%s) 与去往目标机的网卡相同，请重新选择连接笔记本的直连网卡。\n", currentBind)
+			fmt.Fprintf(w, "               Saved control_bind (%s) routes to target; please re-select the laptop-facing NIC.\n", currentBind)
+			forceSelect = true
+		} else {
+			validDefault = fmt.Sprintf("%s:%d", ip, port)
+			validDefaultIface = iface
+		}
 	} else if strings.TrimSpace(currentBind) != "" {
-		fmt.Fprintf(w, "Saved control_bind %q is invalid: %v\n", currentBind, err)
+		fmt.Fprintf(w, "提示 / Notice: 已保存的 control_bind %q 无效 (%v) / Saved control_bind is invalid.\n", currentBind, err)
 	}
 
-	fmt.Fprintln(w, "Select the direct-link (laptop-facing) IPv4 interface for control_bind:")
-	for i, iface := range ifaces {
-		fmt.Fprintf(w, "  [%d] %s  (%s)\n", i+1, iface.IP, iface.Name)
+	fmt.Fprintln(w, "请选择连接笔记本的直连 IPv4 网卡 / Select the laptop-facing direct-link IPv4 interface (control_bind):")
+	for i, iface := range ordered {
+		var tags []string
+		if IsVirtualInterface(iface.Name) {
+			tags = append(tags, "[虚拟网卡 / Virtual]")
+		}
+		if isSameNIC(iface, targetRouteIP, targetRouteIdx) {
+			tags = append(tags, "← 去往目标机的网卡，不要选 / routes to target, do NOT select")
+		}
+		tagStr := ""
+		if len(tags) > 0 {
+			tagStr = "  " + strings.Join(tags, " ")
+		}
+		fmt.Fprintf(w, "  [%d] %-15s  (%s)%s\n", i+1, iface.IP, iface.Name, tagStr)
 	}
 	for {
 		if validDefault != "" && !forceSelect {
-			fmt.Fprintf(w, "Enter interface number [1-%d], IP:port, or Enter to keep [%s]: ", len(ifaces), validDefault)
+			fmt.Fprintf(w, "请输入网卡编号 [1-%d]、IP:port，或回车保持 [%s] (Enter to keep): ", len(ordered), validDefault)
 		} else {
-			fmt.Fprintf(w, "Enter interface number [1-%d] or IP:port: ", len(ifaces))
+			fmt.Fprintf(w, "请输入网卡编号 [1-%d] 或 IP:port (Enter index or IP:port): ", len(ordered))
 		}
 		if !scanner.Scan() {
-			return "", winconsole.NetInterface{}, errors.New("no valid control_bind selected (EOF)")
+			return "", winconsole.NetInterface{}, errors.New("未选择有效 control_bind / no valid control_bind selected (EOF)")
 		}
 		input := strings.TrimSpace(scanner.Text())
+		var chosenBind string
+		var chosenIface winconsole.NetInterface
+
 		if input == "" && validDefault != "" && !forceSelect {
-			return validDefault, validDefaultIface, nil
-		}
-		if idx, err := strconv.Atoi(input); err == nil && idx >= 1 && idx <= len(ifaces) {
-			chosen := ifaces[idx-1]
-			return fmt.Sprintf("%s:%d", chosen.IP, DefaultControlPort), chosen, nil
-		}
-		if ip, port, iface, err := ValidateControlBind(input, ifaces); err == nil {
-			return fmt.Sprintf("%s:%d", ip, port), iface, nil
+			chosenBind = validDefault
+			chosenIface = validDefaultIface
+		} else if idx, err := strconv.Atoi(input); err == nil && idx >= 1 && idx <= len(ordered) {
+			chosenIface = ordered[idx-1]
+			chosenBind = fmt.Sprintf("%s:%d", chosenIface.IP, DefaultControlPort)
+		} else if ip, port, iface, err := ValidateControlBind(input, ordered); err == nil {
+			chosenIface = iface
+			chosenBind = fmt.Sprintf("%s:%d", ip, port)
 		} else {
-			fmt.Fprintf(w, "Invalid selection: %v\n", err)
+			fmt.Fprintf(w, "选择无效 / Invalid selection: %v\n", err)
+			continue
 		}
+
+		if isSameNIC(chosenIface, targetRouteIP, targetRouteIdx) {
+			fmt.Fprintf(w, "已拒绝 / Rejected: %s (%s) 是去往目标机的网卡，请重新选择连接笔记本的直连网卡 / routes to target, select the laptop-facing NIC.\n", chosenIface.IP, chosenIface.Name)
+			validDefault = ""
+			forceSelect = true
+			continue
+		}
+		return chosenBind, chosenIface, nil
 	}
 }
 
-// PromptStartupControlAndTarget prompts for control_bind (allowing change of saved value)
-// and mandatory target_ip confirmation; if target_ip routes via control_bind's NIC,
-// it allows re-selecting control_bind and re-confirming target_ip.
+// PromptStartupControlAndTarget prompts for mandatory target_ip confirmation first (never
+// persisting invalid inputs as defaults), determines the route interface to target_ip,
+// and then prompts for a direct-link control_bind NIC (auto-reselecting on NIC conflict).
 func PromptStartupControlAndTarget(r io.Reader, w io.Writer, savedBind, savedTarget string, allLocalIPs []string, ifaces []winconsole.NetInterface, resolveRoute RouteResolver) (string, winconsole.NetInterface, string, error) {
 	scanner := bufio.NewScanner(r)
-	curBind := savedBind
-	curTarget := savedTarget
-	forceSelectBind := false
 
-	for {
-		controlBind, controlIface, err := promptControlBindWithScanner(scanner, w, curBind, ifaces, forceSelectBind)
-		if err != nil {
-			return "", winconsole.NetInterface{}, "", err
-		}
-		curBind = controlBind
-		forceSelectBind = false
-
-		for {
-			if strings.TrimSpace(curTarget) != "" {
-				fmt.Fprintf(w, "Confirm target_ip (Server B IPv4) [%s] (Enter to confirm, or 'c' to re-select control_bind): ", curTarget)
-			} else {
-				fmt.Fprint(w, "Enter target_ip (Server B IPv4, or 'c' to re-select control_bind): ")
-			}
-			if !scanner.Scan() {
-				return "", winconsole.NetInterface{}, "", errors.New("target_ip confirmation aborted (EOF)")
-			}
-			input := strings.TrimSpace(scanner.Text())
-			if strings.EqualFold(input, "c") {
-				forceSelectBind = true
-				break
-			}
-			if input == "" {
-				input = strings.TrimSpace(curTarget)
-			}
-			if err := ValidateTargetIP(input, allLocalIPs, ifaces, controlIface, resolveRoute); err != nil {
-				fmt.Fprintf(w, "Invalid target_ip: %v\n", err)
-				if strings.Contains(err.Error(), "routes through") {
-					curTarget = input
-					fmt.Fprintln(w, "Hint: enter 'c' to re-select control_bind to the laptop-facing NIC, or enter a different target_ip.")
-				}
-				continue
-			}
-			return controlBind, controlIface, input, nil
+	// Only keep savedTarget as default if it passes basic target_ip validation.
+	defaultTarget := strings.TrimSpace(savedTarget)
+	if defaultTarget != "" {
+		if err := ValidateTargetIP(defaultTarget, allLocalIPs, ifaces, winconsole.NetInterface{}, nil); err != nil {
+			defaultTarget = ""
 		}
 	}
+
+	// Step 1: Mandatory target_ip confirmation (never skipped; invalid input is never saved as default).
+	var targetIP string
+	for {
+		if defaultTarget != "" {
+			fmt.Fprintf(w, "请确认目标服务器 IP / Confirm target_ip [%s]（回车确认 / Enter to confirm）: ", defaultTarget)
+		} else {
+			fmt.Fprint(w, "请输入目标服务器 IP / Enter target_ip (IPv4): ")
+		}
+		if !scanner.Scan() {
+			return "", winconsole.NetInterface{}, "", errors.New("已取消目标 IP 确认 / target_ip confirmation aborted (EOF)")
+		}
+		input := strings.TrimSpace(scanner.Text())
+		if input == "" {
+			input = defaultTarget
+		}
+		if err := ValidateTargetIP(input, allLocalIPs, ifaces, winconsole.NetInterface{}, nil); err != nil {
+			fmt.Fprintf(w, "目标 IP 无效 / Invalid target_ip: %v\n", err)
+			continue
+		}
+		targetIP = input
+		break
+	}
+
+	// Resolve which local NIC routes to targetIP so we can label it clearly during NIC selection.
+	var routeSrcIP string
+	var routeIfaceIdx int
+	if resolveRoute != nil {
+		if src, err := resolveRoute(targetIP); err == nil {
+			routeSrcIP = src
+			if ri, ok := winconsole.InterfaceForIP(ifaces, src); ok {
+				routeIfaceIdx = ri.Index
+			}
+		}
+	}
+
+	// Step 2: Select direct-link control_bind NIC (automatically rejects target-routing NIC & re-prompts).
+	controlBind, controlIface, err := promptControlBindWithScanner(scanner, w, savedBind, ifaces, routeSrcIP, routeIfaceIdx, false)
+	if err != nil {
+		return "", winconsole.NetInterface{}, "", err
+	}
+	return controlBind, controlIface, targetIP, nil
 }
 
 // PromptTargetIP always prompts the operator to confirm or enter target_ip (never skipped).
