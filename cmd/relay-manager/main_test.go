@@ -19,3 +19,26 @@ func TestWriteKeyFileRefusesOverwriteExisting(t *testing.T) {
 		t.Fatalf("existing key file was overwritten: %q", string(got))
 	}
 }
+
+func TestResolveDefaultKeyFilePriority(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	exeKey := filepath.Join(dir1, "admin-ed25519.key")
+	envKey := filepath.Join(dir2, "env.key")
+	fallbackKey := filepath.Join(dir2, "fallback.key")
+
+	_ = os.WriteFile(fallbackKey, []byte("k"), 0o600)
+	if got := resolveDefaultKeyFile(dir1, envKey, fallbackKey); got != fallbackKey {
+		t.Fatalf("expected fallback key, got %q", got)
+	}
+
+	_ = os.WriteFile(envKey, []byte("k"), 0o600)
+	if got := resolveDefaultKeyFile(dir1, envKey, fallbackKey); got != envKey {
+		t.Fatalf("expected env key over fallback, got %q", got)
+	}
+
+	_ = os.WriteFile(exeKey, []byte("k"), 0o600)
+	if got := resolveDefaultKeyFile(dir1, envKey, fallbackKey); got != exeKey {
+		t.Fatalf("expected exe-dir key over env/fallback, got %q", got)
+	}
+}
